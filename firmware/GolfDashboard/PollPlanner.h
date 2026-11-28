@@ -2,56 +2,64 @@
 #include "DashboardState.h"
 #include "Config.h"
 
-// Elegir solo parametros visibles: la segunda pagina no resta consultas a la
-// primera cuando esta oculta. La pantalla OLED no participa en este plan.
+// Planificador de consultas: primero los datos de la pantalla OLED visible, en
+// el orden elegido (prioridad); entre dos de ellos, como maximo una consulta de
+// los datos marcados en la pagina. Los datos lentos (temperaturas, bateria,
+// correccion larga) respetan un intervalo minimo para no quitar tiempo a los
+// rapidos. La cadencia real depende de la ECU, el protocolo y el ELM327.
 class PollPlanner {
-  uint8_t page = 255;
-  bool started = false;
-  bool primary = true, allowSlow = false;
-  uint32_t lastCoolant = uint32_t(0) - COOLANT_INTERVAL_MS;
-  uint32_t lastOil = uint32_t(0) - OIL_INTERVAL_MS;
-  uint32_t lastLtft = 0;
-  uint32_t lastExtra = 0;
-  unsigned slowCursor = 0;
-public:
-  FieldId next(const Dashboard& d, uint32_t now) {
-    if (!started) {
-      lastCoolant = now - COOLANT_INTERVAL_MS;
-      lastOil = now - OIL_INTERVAL_MS;
-      lastExtra = now - EXTRA_INTERVAL_MS;
-      started = true;
+  uint32_t last[FIELD_COUNT] = {};
+  bool seen[FIELD_COUNT] = {};
+  unsigned screenCursor = 0, extraCursor = 0;
+  bool extraTurn = false;
+
+  bool pickExtra(const Dashboard& d, const uint8_t* fields, unsigned count, uint32_t now, FieldId& out) {
+    for (unsigned n = 0; n < FIELD_COUNT; ++n) {
+      const unsigned id = (extraCursor + n) % FIELD_COUNT;
+      if (!(d.extraMask & (uint32_t(1) << id)) || d.fields[id].support != Support::Yes) continue;
+      bool onScreen = false;
+      for (unsigned k = 0; k < count; ++k) onScreen |= fields[k] == id;
+      if (onScreen) continue;
+      const uint32_t slow = minInterval(FieldId(id));
+      const uint32_t interval = slow > EXTRA_INTERVAL_MS ? slow : EXTRA_INTERVAL_MS;
+      if (seen[id] && uint32_t(now - last[id]) < interval) continue;
+      extraCursor = id + 1;
+      take(FieldId(id), now);
+      out = FieldId(id);
+      return true;
     }
-    if (page != d.page) {
-      page = d.page; primary = true; allowSlow = false;
+    return false;
+  }
+  void take(FieldId id, uint32_t now) { seen[id] = true; last[id] = now; }
+
+ public:
+  static uint32_t minInterval(FieldId id) {
+    switch (id) {
+      case COOLANT: case LTFT: return COOLANT_INTERVAL_MS;
+      case OIL: return OIL_INTERVAL_MS;
+      case IAT: case BATTERY: case VOLTAGE: return 2000;
+      default: return 0;
     }
-    // Pagina 2: MAF y lambda de banda ancha. Si el auto no los informa (motor
-    // con sensor MAP y sonda de salto, como el Golf 2.0 8V), correccion corta
-    // de combustible y sonda O2 antes del catalizador.
-    // Mismo criterio que la pantalla: solo si faltan los dos.
-    const bool noMix = d.fields[MAF].support == Support::No && d.fields[LAMBDA].support == Support::No;
-    const FieldId first = page == 0 ? RPM : (noMix ? STFT : MAF);
-    const FieldId second = page == 0 ? SPEED : (noMix ? O2S1 : LAMBDA);
-    if (allowSlow) {
-      for (unsigned n = 0; n < FIELD_COUNT; ++n) {
-        FieldId id = static_cast<FieldId>((slowCursor+n) % FIELD_COUNT);
-        if (id == first || id == second || d.fields[id].support != Support::Yes) continue;
-        bool due = false;
-        if (page == 0 && id == COOLANT && uint32_t(now-lastCoolant) >= COOLANT_INTERVAL_MS) {
-          lastCoolant = now; due = true;
-        } else if (page == 0 && id == OIL && uint32_t(now-lastOil) >= OIL_INTERVAL_MS) {
-          lastOil = now; due = true;
-        } else if (page == 1 && noMix && id == LTFT && uint32_t(now-lastLtft) >= COOLANT_INTERVAL_MS) {
-          lastLtft = now; due = true;  // se muestra en la pagina 2 cuando no hay MAF
-        } else if ((d.extraMask & (uint32_t(1) << id)) && uint32_t(now-lastExtra) >= EXTRA_INTERVAL_MS) {
-          lastExtra = now; due = true;
-        }
-        if (due) { slowCursor = id+1; allowSlow = false; return id; }
-      }
+  }
+
+  // fields: datos de la pantalla visible en orden de prioridad (sin repetir).
+  FieldId next(const Dashboard& d, const uint8_t* fields, unsigned count, uint32_t now) {
+    FieldId id;
+    if (extraTurn) {
+      extraTurn = false;
+      if (pickExtra(d, fields, count, now, id)) return id;
     }
-    FieldId result = primary ? first : second;
-    primary = !primary;
-    allowSlow = true;
-    if (d.fields[result].support != Support::Yes) result = result == first ? second : first;
-    return d.fields[result].support == Support::Yes ? result : FIELD_COUNT;
+    for (unsigned n = 0; n < count; ++n) {
+      const unsigned k = (screenCursor + n) % count;
+      const uint8_t f = fields[k];
+      if (f >= FIELD_COUNT || d.fields[f].support != Support::Yes) continue;
+      if (seen[f] && uint32_t(now - last[f]) < minInterval(FieldId(f))) continue;
+      screenCursor = k + 1;
+      extraTurn = true;
+      take(FieldId(f), now);
+      return FieldId(f);
+    }
+    if (pickExtra(d, fields, count, now, id)) return id;
+    return FIELD_COUNT;
   }
 };

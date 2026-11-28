@@ -36,7 +36,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       }
       if (url.pathname === '/api/token') return route.fulfill({ status: 200, contentType: 'text/plain', body: 'test-token' });
       if (url.pathname === '/api/config') return route.fulfill({
-        status: 200, contentType: 'application/json', body: JSON.stringify({ name: 'ELM 327', mac: '' })
+        status: 200, contentType: 'application/json', body: JSON.stringify({ name: 'ELM 327', mac: '', screens: '3,0,1,2,16;3,11,12,14,13;4,1,255,255,255' })
       });
       return route.fulfill({ status: 200, contentType: 'text/html', body: html });
     });
@@ -54,8 +54,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.equal(await page.locator('#cards .card').nth(16).locator('div').first().textContent(), 'Batería (medida por el ELM327)');
     assert(await page.locator('#extras input[value="5"]').isDisabled());
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    await page.getByRole('button', { name: 'OLED: mezcla' }).click();
-    await page.waitForFunction(() => document.querySelector('#msg').textContent.includes('cambiada'));
+    await page.getByRole('button', { name: 'Pantalla 2' }).click();
+    await page.waitForFunction(() => document.querySelector('#msg').textContent.includes('Pantalla 2 en la OLED'));
     assert.equal(posts.at(-1).path, '/api/page');
     assert.equal(posts.at(-1).data.get('page'), '1');
     // Marcar una casilla la aplica sola, sin otro boton.
@@ -106,6 +106,17 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.getByRole('button', { name: 'Actualizar firmware' }).click();
     for (let i = 0; i < 50 && !posts.some(p => p.path === '/api/update'); i++) await page.waitForTimeout(100);
     assert(posts.some(p => p.path === '/api/update'), 'no se envio la actualizacion');
+    // Editor de pantallas: 3 filas cargadas desde la configuracion.
+    await page.waitForFunction(() => document.querySelectorAll('#screens .screen').length === 3);
+    const third = page.locator('#screens .screen').nth(2);
+    assert.equal(await third.locator('select').first().inputValue(), '4');           // tacometro
+    assert.equal(await third.locator('select').nth(2).isHidden(), true);              // usa 1 dato
+    await third.locator('select').first().selectOption('1');                          // 1 dato grande
+    await third.locator('select').nth(1).selectOption('16');                          // bateria
+    posts.length = 0;
+    await page.getByRole('button', { name: 'Guardar pantallas' }).click();
+    for (let i = 0; i < 50 && !posts.some(p => p.path === '/api/screens'); i++) await page.waitForTimeout(100);
+    assert.equal(posts.find(p => p.path === '/api/screens').data.get('screens'), '3,0,1,2,16;3,11,12,14,13;1,16,255,255,255');
     // Firmware anterior con 11 datos: la pagina no debe romperse.
     { const all = data.fields; data.fields = all.slice(0, 11); await page.waitForTimeout(1200);
       assert.equal(await page.locator('#cards .value').nth(16).textContent(), '—'); data.fields = all; }

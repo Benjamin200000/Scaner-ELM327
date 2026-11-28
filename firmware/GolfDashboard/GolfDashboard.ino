@@ -21,6 +21,7 @@
 #include "ObdCodec.h"
 #include "DashboardState.h"
 #include "PollPlanner.h"
+#include "Screens.h"
 #include "WebUi.h"
 #include "BleLink.h"
 
@@ -60,6 +61,18 @@ bool wifiOn = false;
 String webToken;
 std::atomic<bool> reconnectRequested{false};
 portMUX_TYPE guard = portMUX_INITIALIZER_UNLOCKED;
+ScreenConfig screens[SCREEN_COUNT];
+void screensSnapshot(ScreenConfig out[SCREEN_COUNT]) {
+  portENTER_CRITICAL(&guard);
+  for (uint8_t i = 0; i < SCREEN_COUNT; ++i) out[i] = screens[i];
+  portEXIT_CRITICAL(&guard);
+}
+// Cuanto puede tener una lectura antes de mostrarse como OLD.
+uint32_t staleLimit(FieldId id, bool onScreen, uint8_t count) {
+  if (id == OIL) return OIL_STALE_MS;
+  if (PollPlanner::minInterval(id)) return COOLANT_STALE_MS;
+  return onScreen ? FAST_STALE_MS + 400u * count : EXTRA_STALE_MS;
+}
 bool displayReady = false;
 
 Dashboard snapshot() {
@@ -89,7 +102,9 @@ void setSupport(FieldId id, Support s) {
 }
 void changePage() {
   portENTER_CRITICAL(&guard);
-  shared.page = 1 - shared.page;
+  ScreenConfig sc[SCREEN_COUNT];
+  for (uint8_t i = 0; i < SCREEN_COUNT; ++i) sc[i] = screens[i];
+  shared.page = nextScreen(sc, shared.page);
   ++shared.revision;
   portEXIT_CRITICAL(&guard);
 }
@@ -140,15 +155,19 @@ void sendLive(AsyncWebServerRequest* request) {
   out += ",\"fuel\":" + jsonText(Obd::fuelName(d.fuelType));
   out += ",\"reference\":"+String(reference,2)+",\"afr\":";
   const Reading& lambda = d.fields[LAMBDA];
-  const bool lambdaFast = d.page == 1;
+  ScreenConfig sc[SCREEN_COUNT];
+  screensSnapshot(sc);
+  uint8_t visible[5];
+  const uint8_t visibleCount = screenFields(sc[d.page < SCREEN_COUNT ? d.page : 0], visible);
+  auto isVisible = [&](unsigned id) { for (uint8_t i = 0; i < visibleCount; ++i) if (visible[i] == id) return true; return false; };
+  const bool lambdaFast = isVisible(LAMBDA);
   const bool lambdaFresh = lambda.valid && d.link == Link::Ready &&
     uint32_t(now-lambda.at) <= (lambdaFast ? FAST_STALE_MS : EXTRA_STALE_MS);
   out += lambdaFresh ? String(lambda.value*reference,2) : "null";
   out += ",\"fields\":[";
   for (unsigned id = 0; id < FIELD_COUNT; ++id) {
     const Reading& r = d.fields[id];
-    bool fast = d.page == 0 ? (id == RPM || id == SPEED) : (id == MAF || id == LAMBDA || id == STFT || id == O2S1);
-    uint32_t limit = fast ? FAST_STALE_MS : id == COOLANT ? COOLANT_STALE_MS : id == OIL ? OIL_STALE_MS : EXTRA_STALE_MS;
+    const uint32_t limit = staleLimit(FieldId(id), isVisible(id), visibleCount);
     bool stale = r.valid && (d.link != Link::Ready || uint32_t(now-r.at) > limit);
     if (id) out += ',';
     out += "{\"support\":"+String(r.support == Support::Yes ? 1 : r.support == Support::No ? 0 : -1);
@@ -196,6 +215,13 @@ void freeRadioForWeb() {
   if (!bluetoothActive.load() || useBle || snapshot().link != Link::Connecting) return;
   searchHoldUntil.store(millis() + 120000);
   esp_bt_gap_cancel_discovery();
+}
+String screensText() {
+  ScreenConfig sc[SCREEN_COUNT];
+  screensSnapshot(sc);
+  char text[96];
+  formatScreens(sc, text, sizeof(text));
+  return String(text);
 }
 String postArg(AsyncWebServerRequest* request, const char* name) {
   const AsyncWebParameter* p = request->getParam(name, true);
@@ -264,14 +290,20 @@ void configureNetwork() {
   web.on("/api/config",HTTP_GET,[](AsyncWebServerRequest* request) {
     AdapterSettings a = adapterSnapshot();
     AsyncWebServerResponse* response = request->beginResponse(200,"application/json",
-      "{\"name\":"+jsonText(a.name)+",\"mac\":"+jsonText(a.mac)+",\"ble\":"+(preferences.getBool("ble", true) ? "true" : "false")+"}");
+      "{\"name\":"+jsonText(a.name)+",\"mac\":"+jsonText(a.mac)+",\"ble\":"+(preferences.getBool("ble", true) ? "true" : "false")+
+      ",\"screens\":"+jsonText(screensText().c_str())+"}");
     response->addHeader("Cache-Control","no-store"); request->send(response);
   });
   web.on("/api/page",HTTP_POST,[](AsyncWebServerRequest* request) {
     if (!allowWebWrite(request)) return;
     String page = postArg(request,"page");
-    if (page != "0" && page != "1") {request->send(400,"text/plain","Pagina invalida"); return;}
-    portENTER_CRITICAL(&guard); shared.page = page == "1" ? 1 : 0; ++shared.revision; portEXIT_CRITICAL(&guard);
+    if (page != "0" && page != "1" && page != "2") {request->send(400,"text/plain","Pantalla invalida"); return;}
+    const uint8_t wanted = uint8_t(page.toInt());
+    portENTER_CRITICAL(&guard);
+    const bool enabled = screens[wanted].layout != LAYOUT_OFF;
+    if (enabled) { shared.page = wanted; ++shared.revision; }
+    portEXIT_CRITICAL(&guard);
+    if (!enabled) {request->send(400,"text/plain; charset=utf-8","Esa pantalla esta apagada."); return;}
     request->send(200,"text/plain","OK");
   });
   web.on("/api/extras",HTTP_POST,[](AsyncWebServerRequest* request) {
@@ -348,6 +380,22 @@ void configureNetwork() {
         else { updateMessage = String("Archivo incompleto o danado: ") + Update.errorString(); updateAccepted = false; }
       }
     });
+  // Configuracion de las 3 pantallas de la OLED.
+  web.on("/api/screens",HTTP_POST,[](AsyncWebServerRequest* request) {
+    if (!allowWebWrite(request)) return;
+    ScreenConfig next[SCREEN_COUNT];
+    const String text = postArg(request,"screens");
+    if (!parseScreens(text.c_str(), next)) {request->send(400,"text/plain; charset=utf-8","Configuracion de pantallas invalida."); return;}
+    if (preferences.putBytes("screens", next, sizeof(next)) != sizeof(next)) {
+      request->send(500,"text/plain","No se pudo guardar en memoria."); return;
+    }
+    portENTER_CRITICAL(&guard);
+    for (uint8_t i = 0; i < SCREEN_COUNT; ++i) screens[i] = next[i];
+    if (screens[shared.page].layout == LAYOUT_OFF) shared.page = nextScreen(screens, shared.page);
+    ++shared.revision;
+    portEXIT_CRITICAL(&guard);
+    request->send(200,"text/plain; charset=utf-8","Pantallas guardadas.");
+  });
   web.on("/api/connect",HTTP_POST,[](AsyncWebServerRequest* request) {
     if (!allowWebWrite(request)) return;
     const bool soloPantalla = postArg(request,"soloPantalla") == "1";
@@ -600,7 +648,11 @@ void obdTask(void*) {
     while (linkConnected() && !reconnectRequested.load()) {
       const uint32_t now = millis();
       Dashboard d = snapshot();
-      const FieldId id = planner.next(d, now);
+      ScreenConfig sc[SCREEN_COUNT];
+      screensSnapshot(sc);
+      uint8_t onScreen[5];
+      const uint8_t onScreenCount = screenFields(sc[d.page < SCREEN_COUNT ? d.page : 0], onScreen);
+      const FieldId id = planner.next(d, onScreen, onScreenCount, now);
       if (id == FIELD_COUNT) {
         vTaskDelay(pdMS_TO_TICKS(20)); // Ningun PID disponible; no ciclo ocupado.
         continue;
@@ -664,6 +716,125 @@ void printValue(const Reading& r, uint32_t now, uint32_t staleMs, uint8_t decima
   else if (decimals) oled.print(r.value, decimals);
   else oled.print(static_cast<int>(lroundf(r.value)));
 }
+// ---- Pantallas OLED configurables ----
+// Etiquetas cortas (caben en un cuarto de pantalla) y decimales por dato.
+const char* const FIELD_LABEL[FIELD_COUNT] = {"RPM", "KM/H", "AGUA C", "ACEITE C", "MAF G/S", "LAMBDA",
+  "AIRE C", "MAP BAR", "CARGA %", "ACEL %", "ECU V", "CORTA %", "LARGA %", "AVANCE", "O2 ANT V", "O2 POST V", "BAT V"};
+const uint8_t FIELD_DIGITS[FIELD_COUNT] = {0, 0, 0, 0, 2, 3, 0, 2, 0, 0, 1, 1, 1, 1, 3, 3, 1};
+// Escala del tacometro (rpm) y comienzo de la zona roja.
+static constexpr float GAUGE_MAX_RPM = 7000.0f;
+static constexpr float GAUGE_RED_RPM = 6000.0f;
+float needleRpm = 0;        // aguja del tacometro: solo animacion visual
+bool needleMoving = false;  // repintar mientras la aguja se acerca a la lectura
+
+// Texto de un dato tal como se ve en la OLED.
+void fieldText(const Dashboard& d, uint8_t id, uint32_t now, uint8_t count, char* out, size_t size) {
+  if (id >= FIELD_COUNT) { snprintf(out, size, "-"); return; }
+  const Reading& r = d.fields[id];
+  if (r.support == Support::No) snprintf(out, size, "N/D");
+  else if (!r.valid) snprintf(out, size, "--");
+  else if (uint32_t(now - r.at) > staleLimit(FieldId(id), true, count)) snprintf(out, size, "OLD");
+  else if (FIELD_DIGITS[id]) snprintf(out, size, "%.*f", FIELD_DIGITS[id], r.value);
+  else snprintf(out, size, "%ld", lroundf(r.value));
+}
+// Texto lo mas grande que entre en el ancho dado.
+void printFit(const char* text, int16_t x, int16_t y, int16_t width, uint8_t maxSize) {
+  uint8_t size = maxSize;
+  while (size > 1 && int16_t(strlen(text) * 6 * size) > width) --size;
+  oled.setTextSize(size);
+  oled.setCursor(x, y);
+  oled.print(text);
+}
+void drawGauge(const Dashboard& d, const ScreenConfig& s, uint8_t index, uint32_t now, uint8_t count) {
+  const int16_t cx = 64, cy = 63, r = 60;
+  // Arco, marcas cada 1000 rpm y zona roja.
+  for (int deg = 0; deg <= 180; deg += 3) {
+    const float a = deg * 3.14159265f / 180.0f;
+    oled.drawPixel(cx + int16_t(r * cosf(a)), cy - int16_t(r * sinf(a)), SSD1306_WHITE);
+  }
+  for (int k = 0; k <= 7; ++k) {
+    const float a = 3.14159265f * (1.0f - k * 1000.0f / GAUGE_MAX_RPM);
+    const int16_t len = k % 2 ? 5 : 8;
+    oled.drawLine(cx + int16_t(r * cosf(a)), cy - int16_t(r * sinf(a)),
+                  cx + int16_t((r - len) * cosf(a)), cy - int16_t((r - len) * sinf(a)), SSD1306_WHITE);
+    if (k && k < 7) {
+      oled.setTextSize(1);
+      oled.setCursor(cx + int16_t((r - 15) * cosf(a)) - 2, cy - int16_t((r - 15) * sinf(a)) - 3);
+      oled.print(k);
+    }
+  }
+  for (float rpm = GAUGE_RED_RPM; rpm <= GAUGE_MAX_RPM; rpm += 50) {
+    const float a = 3.14159265f * (1.0f - rpm / GAUGE_MAX_RPM);
+    oled.drawLine(cx + int16_t((r - 3) * cosf(a)), cy - int16_t((r - 3) * sinf(a)),
+                  cx + int16_t(r * cosf(a)), cy - int16_t(r * sinf(a)), SSD1306_WHITE);
+  }
+  // Aguja: se acerca a la ultima lectura real en ~0,3 s (animacion visual).
+  const Reading& rpm = d.fields[RPM];
+  const bool fresh = rpm.valid && uint32_t(now - rpm.at) <= staleLimit(RPM, true, count);
+  float target = fresh ? rpm.value : 0;
+  if (target < 0) target = 0;
+  if (target > GAUGE_MAX_RPM) target = GAUGE_MAX_RPM;
+  needleRpm += (target - needleRpm) * 0.35f;
+  needleMoving = fabsf(target - needleRpm) >= 15.0f;
+  if (!needleMoving) needleRpm = target;
+  const float a = 3.14159265f * (1.0f - needleRpm / GAUGE_MAX_RPM);
+  const int16_t nx = cx + int16_t((r - 10) * cosf(a)), ny = cy - int16_t((r - 10) * sinf(a));
+  oled.drawLine(cx, cy, nx, ny, SSD1306_WHITE);
+  oled.drawLine(cx + 1, cy, nx + 1, ny, SSD1306_WHITE);
+  oled.fillCircle(cx, cy, 4, SSD1306_WHITE);
+  // Lectura real en numeros (no la aguja), con fondo negro: la aguja pasa por detras.
+  char text[12];
+  fieldText(d, RPM, now, count, text, sizeof(text));
+  const int16_t w = int16_t(strlen(text) * 12);
+  oled.fillRect(cx - w / 2 - 2, 27, w + 3, 19, SSD1306_BLACK);
+  oled.setTextSize(2);
+  oled.setCursor(cx - w / 2, 29);
+  oled.print(text);
+  oled.fillRect(cx - 11, 46, 21, 9, SSD1306_BLACK);
+  oled.setTextSize(1);
+  oled.setCursor(cx - 9, 47); oled.print("RPM");
+  // Dato adicional arriba a la izquierda y numero de pantalla a la derecha.
+  if (s.slot[0] < FIELD_COUNT) {
+    fieldText(d, s.slot[0], now, count, text, sizeof(text));
+    oled.setCursor(0, 0); oled.print(text);
+    oled.setCursor(0, 9); oled.print(FIELD_LABEL[s.slot[0]]);
+  }
+  oled.setCursor(110, 0); oled.printf("%u/3", index + 1);
+}
+void renderScreen(const Dashboard& d, uint8_t index, const ScreenConfig& s, uint32_t now) {
+  uint8_t f[5];
+  const uint8_t count = screenFields(s, f);
+  char text[12];
+  needleMoving = false;
+  if (s.layout == LAYOUT_GAUGE) { drawGauge(d, s, index, now, count); return; }
+  oled.setTextSize(1);
+  if (s.layout == LAYOUT_ONE) {
+    oled.setCursor(0, 0); oled.print(s.slot[0] < FIELD_COUNT ? FIELD_LABEL[s.slot[0]] : "-");
+    oled.setCursor(110, 0); oled.printf("%u/3", index + 1);
+    fieldText(d, s.slot[0], now, count, text, sizeof(text));
+    printFit(text, 0, 22, 128, 4);
+  } else if (s.layout == LAYOUT_TWO) {
+    oled.setCursor(0, 0); oled.print(s.slot[0] < FIELD_COUNT ? FIELD_LABEL[s.slot[0]] : "-");
+    oled.setCursor(110, 0); oled.printf("%u/3", index + 1);
+    fieldText(d, s.slot[0], now, count, text, sizeof(text));
+    printFit(text, 0, 10, 128, 3);
+    oled.drawFastHLine(0, 36, 128, SSD1306_WHITE);
+    oled.setTextSize(1);
+    oled.setCursor(0, 40); oled.print(s.slot[1] < FIELD_COUNT ? FIELD_LABEL[s.slot[1]] : "-");
+    fieldText(d, s.slot[1], now, count, text, sizeof(text));
+    printFit(text, 0, 49, 128, 2);
+  } else {
+    oled.drawFastVLine(63, 0, 64, SSD1306_WHITE);
+    oled.drawFastHLine(0, 32, 128, SSD1306_WHITE);
+    for (uint8_t q = 0; q < 4; ++q) {
+      const int16_t x = q % 2 ? 66 : 0, y = q < 2 ? 0 : 35;
+      oled.setTextSize(1);
+      oled.setCursor(x, y); oled.print(s.slot[q] < FIELD_COUNT ? FIELD_LABEL[s.slot[q]] : "-");
+      fieldText(d, s.slot[q], now, count, text, sizeof(text));
+      printFit(text, x, y + 11, 61, 2);
+    }
+  }
+}
 void render(const Dashboard& d) {
   const uint32_t now = millis();
   oled.clearDisplay();
@@ -683,49 +854,10 @@ void render(const Dashboard& d) {
     else oled.println("Sin conexion OBD");
     oled.setCursor(0, 40); oled.println("ELM 327 + contacto ON");
     oled.setCursor(0, 56); oled.print(wifiOn ? "WiFi: 192.168.4.1" : "BOOT 3s: configurar");
-  } else if (d.page == 0) {
-    oled.print("RPM"); oled.setCursor(54, 0); oled.print("1/2");
-    oled.setCursor(90, 0); oled.print("km/h");
-    oled.setTextSize(3); oled.setCursor(0, 12);
-    // Evita cortar mensajes de estado en la columna de velocidad.
-    if (!d.fields[RPM].valid || uint32_t(now - d.fields[RPM].at) > FAST_STALE_MS) oled.setTextSize(2);
-    printValue(d.fields[RPM], now, FAST_STALE_MS);
-    oled.setTextSize(2); oled.setCursor(88, 16);
-    printValue(d.fields[SPEED], now, FAST_STALE_MS);
-    oled.drawFastHLine(0, 37, 128, SSD1306_WHITE);
-    oled.setTextSize(1); oled.setCursor(0, 39); oled.print("AGUA");
-    oled.setCursor(68, 39); oled.print("ACEITE");
-    oled.setCursor(0, 47); printValue(d.fields[COOLANT], now, COOLANT_STALE_MS); oled.print(" C");
-    oled.setCursor(68, 47); printValue(d.fields[OIL], now, OIL_STALE_MS); oled.print(" C");
-    oled.setCursor(0, 56); oled.printf("R:%.1f V:%.1f Hz", d.rpmHz, d.speedHz);
   } else {
-    oled.print("2/2 MEZCLA");
-    if (d.fields[MAF].support == Support::No && d.fields[LAMBDA].support == Support::No) {
-      // Sin MAF ni banda ancha: correcciones de combustible y sonda O2 de salto.
-      oled.setCursor(0, 14); oled.print("CORR CORTA %");
-      oled.setTextSize(2); oled.setCursor(80, 10);
-      printValue(d.fields[STFT], now, FAST_STALE_MS, 1);
-      oled.setTextSize(1); oled.setCursor(0, 32); oled.print("SONDA O2 V");
-      oled.setTextSize(2); oled.setCursor(68, 28);
-      printValue(d.fields[O2S1], now, FAST_STALE_MS, 3);
-      oled.setTextSize(1); oled.setCursor(0, 50); oled.print("CORR LARGA %");
-      oled.setTextSize(2); oled.setCursor(80, 46);
-      printValue(d.fields[LTFT], now, COOLANT_STALE_MS, 1);
-      oled.display();
-      return;
-    }
-    if (d.lambdaPid) { oled.setCursor(90, 0); oled.printf("WB%02X", d.lambdaPid); }
-    oled.setCursor(0, 14); oled.print("MAF g/s");
-    oled.setTextSize(2); oled.setCursor(52, 10);
-    printValue(d.fields[MAF], now, FAST_STALE_MS, 2);
-    oled.setTextSize(1); oled.setCursor(0, 32); oled.print("LAMBDA");
-    oled.setTextSize(2); oled.setCursor(64, 28);
-    printValue(d.fields[LAMBDA], now, FAST_STALE_MS, 3);
-    oled.setTextSize(1); oled.setCursor(0, 50); oled.print("AFR calc");
-    oled.setTextSize(2); oled.setCursor(64, 46);
-    Reading afr = d.fields[LAMBDA];
-    afr.value *= afrReference(d);
-    printValue(afr, now, FAST_STALE_MS, 2);
+    ScreenConfig sc[SCREEN_COUNT];
+    screensSnapshot(sc);
+    renderScreen(d, d.page, sc[d.page < SCREEN_COUNT ? d.page : 0], now);
   }
   oled.display();
 }
@@ -768,6 +900,14 @@ void setup() {
   Serial.begin(115200);
   Serial.printf("\nGolf Dashboard: arranque por %s.\n", resetReasonText());
   preferences.begin("golfdash",false);
+  defaultScreens(screens);
+  if (preferences.getBytesLength("screens") == sizeof(screens)) {
+    ScreenConfig stored[SCREEN_COUNT];
+    preferences.getBytes("screens", stored, sizeof(stored));
+    char text[96];
+    formatScreens(stored, text, sizeof(text));
+    if (parseScreens(text, stored)) for (uint8_t i = 0; i < SCREEN_COUNT; ++i) screens[i] = stored[i];
+  }
   pinMode(PAGE_BUTTON_PIN, INPUT_PULLUP);
   Wire.begin(OLED_SDA, OLED_SCL, OLED_I2C_HZ);
   displayReady = oled.begin(SSD1306_SWITCHCAPVCC, OLED_ADDRESS);
@@ -817,7 +957,7 @@ void loop() {
   }
   Dashboard d = snapshot();
   // Repinta solo por datos nuevos o para comprobar caducidad/estado.
-  if (displayReady && (d.revision != revision || uint32_t(now - lastPaint) >= 250)) {
+  if (displayReady && (d.revision != revision || uint32_t(now - lastPaint) >= 250 || needleMoving)) {
     render(d); revision = d.revision; lastPaint = now;
   }
   vTaskDelayUntil(&lastWake, pdMS_TO_TICKS(OLED_FRAME_MS));

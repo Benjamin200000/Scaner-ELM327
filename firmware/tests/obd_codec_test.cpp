@@ -4,6 +4,7 @@
 #include <string>
 #include "../GolfDashboard/ObdCodec.h"
 #include "../GolfDashboard/PollPlanner.h"
+#include "../GolfDashboard/Screens.h"
 
 int main() {
   float v = 0;
@@ -81,57 +82,84 @@ int main() {
   assert(Obd::supported(bits, 0x20, 0x24));
   assert(Obd::supported(bits, 0x20, 0x34));
 
+  // ---- Planificador por pantalla ----
   Dashboard d;
   for (auto& r : d.fields) r.support = Support::Yes;
-  PollPlanner planner;
-  assert(planner.next(d, 0) == RPM);
-  assert(planner.next(d, 1) == COOLANT);
-  assert(planner.next(d, 2) == SPEED);
-  assert(planner.next(d, 3) == OIL);
-  assert(planner.next(d, 4) == RPM);
-  assert(planner.next(d, 5) == SPEED);
-  d.page = 1;
-  for (unsigned i = 0; i < 40; ++i)
-    assert(planner.next(d, 10000+i) == (i % 2 ? LAMBDA : MAF));
-  d.fields[LAMBDA].support = Support::No;
-  for (unsigned i = 0; i < 10; ++i) assert(planner.next(d, 11000+i) == MAF);
-  d.fields[MAF].support = Support::No;
-  // Sin MAF ni banda ancha (Golf 2.0 8V): correccion corta, sonda O2 y, cada
-  // 1,5 s, correccion larga.
   {
-    unsigned stft = 0, o2 = 0, ltft = 0;
-    for (unsigned i = 0; i < 12; ++i) {
-      const FieldId id = planner.next(d, 12000 + i * 200);
-      assert(id == STFT || id == O2S1 || id == LTFT);
-      stft += id == STFT; o2 += id == O2S1; ltft += id == LTFT;
+    // Pantalla con RPM y velocidad: se alternan, y los lentos esperan su turno.
+    const uint8_t f[] = {RPM, SPEED, COOLANT};
+    PollPlanner p;
+    assert(p.next(d, f, 3, 0) == RPM);
+    assert(p.next(d, f, 3, 1) == SPEED);
+    assert(p.next(d, f, 3, 2) == COOLANT);
+    for (unsigned i = 0; i < 20; ++i) { const FieldId id = p.next(d, f, 3, 10 + i); assert(id == RPM || id == SPEED); }
+    unsigned coolant = 0;
+    for (unsigned i = 0; i < 40; ++i) coolant += p.next(d, f, 3, 2000 + i * 100) == COOLANT;
+    assert(coolant >= 2 && coolant <= 4);  // ~cada 1,5 s en 4 s
+  }
+  {
+    // Lo no informado por el auto se salta; si nada se puede, FIELD_COUNT.
+    const uint8_t f[] = {MAF, RPM};
+    d.fields[MAF].support = Support::No;
+    PollPlanner p;
+    for (unsigned i = 0; i < 5; ++i) assert(p.next(d, f, 2, i) == RPM);
+    d.fields[RPM].support = Support::No;
+    assert(p.next(d, f, 2, 100) == FIELD_COUNT);
+    d.fields[MAF].support = d.fields[RPM].support = Support::Yes;
+  }
+  {
+    // Datos marcados en la pagina: como maximo uno entre dos de la pantalla.
+    const uint8_t f[] = {RPM, SPEED};
+    d.extraMask = uint32_t(1) << IAT;
+    PollPlanner p;
+    assert(p.next(d, f, 2, 0) == RPM);
+    assert(p.next(d, f, 2, 1) == IAT);
+    assert(p.next(d, f, 2, 2) == SPEED);
+    assert(p.next(d, f, 2, 3) == RPM);
+    assert(p.next(d, f, 2, 4) == SPEED);  // IAT no toca de nuevo hasta 2 s
+    d.extraMask = 0;
+  }
+  {
+    // Desborde de millis(): los intervalos siguen funcionando.
+    const uint8_t f[] = {RPM, COOLANT};
+    PollPlanner p;
+    assert(p.next(d, f, 2, UINT32_MAX - 1) == RPM);
+    assert(p.next(d, f, 2, UINT32_MAX) == COOLANT);
+    assert(p.next(d, f, 2, 5) == RPM);
+    assert(p.next(d, f, 2, 6) == RPM);  // COOLANT aun no
+    bool again = false;
+    for (unsigned i = 0; i < 30 && !again; ++i) again = p.next(d, f, 2, 100 + i * 100) == COOLANT;
+    assert(again);
+  }
+  // ---- Configuracion de pantallas ----
+  {
+    ScreenConfig s[SCREEN_COUNT];
+    defaultScreens(s);
+    char text[96];
+    formatScreens(s, text, sizeof(text));
+    ScreenConfig back[SCREEN_COUNT];
+    assert(parseScreens(text, back));
+    for (int i = 0; i < SCREEN_COUNT; ++i) {
+      assert(back[i].layout == s[i].layout);
+      for (int k = 0; k < 4; ++k) assert(back[i].slot[k] == s[i].slot[k]);
     }
-    assert(stft >= 4 && o2 >= 4 && ltft >= 1);
+    assert(parseScreens("1,0,255,255,255;0,255,255,255,255;4,1,255,255,255", back));
+    assert(back[0].layout == LAYOUT_ONE && back[0].slot[0] == RPM && back[2].layout == LAYOUT_GAUGE);
+    assert(!parseScreens("0,0,0,0,0;0,0,0,0,0;0,0,0,0,0", back));      // ninguna encendida
+    assert(!parseScreens("9,0,0,0,0;1,0,0,0,0;1,0,0,0,0", back));      // diseno invalido
+    assert(!parseScreens("1,99,0,0,0;1,0,0,0,0;1,0,0,0,0", back));     // dato invalido
+    assert(!parseScreens("1,0,0,0,0;1,0,0,0,0", back));                // faltan pantallas
+    assert(!parseScreens("1,0,0,0,0;1,0,0,0,0;1,0,0,0,0;x", back));    // sobra texto
+    // Datos a consultar: el tacometro agrega RPM primero; sin repetir.
+    uint8_t f[5];
+    ScreenConfig g; g.layout = LAYOUT_GAUGE; g.slot[0] = SPEED;
+    assert(screenFields(g, f) == 2 && f[0] == RPM && f[1] == SPEED);
+    ScreenConfig q; q.layout = LAYOUT_FOUR; q.slot[0] = RPM; q.slot[1] = RPM; q.slot[2] = SLOT_NONE; q.slot[3] = COOLANT;
+    assert(screenFields(q, f) == 2 && f[0] == RPM && f[1] == COOLANT);
+    // BOOT corto salta las pantallas apagadas.
+    ScreenConfig h[SCREEN_COUNT];
+    h[0].layout = LAYOUT_ONE; h[1].layout = LAYOUT_OFF; h[2].layout = LAYOUT_GAUGE;
+    assert(nextScreen(h, 0) == 2 && nextScreen(h, 2) == 0);
   }
-  d.fields[STFT].support = d.fields[O2S1].support = d.fields[LTFT].support = Support::No;
-  assert(planner.next(d, 15000) == FIELD_COUNT);
-  d.page = 0;
-  assert(planner.next(d, 13000) == RPM);
-  assert(planner.next(d, 13001) == COOLANT);
-  // La cadencia sigue funcionando al desbordar millis().
-  PollPlanner wrap;
-  assert(wrap.next(d, UINT32_MAX-1) == RPM);
-  assert(wrap.next(d, UINT32_MAX) == COOLANT);
-  assert(wrap.next(d, 0) == SPEED);
-  assert(wrap.next(d, 1) == OIL);
-  assert(wrap.next(d, 2) == RPM);
-  d.fields[COOLANT].support=d.fields[OIL].support=Support::No;
-  d.extraMask=uint32_t(1)<<IAT;
-  PollPlanner extras;
-  assert(extras.next(d,0)==RPM);
-  assert(extras.next(d,1)==IAT);
-  assert(extras.next(d,2)==SPEED);
-  assert(extras.next(d,3)==RPM);
-  assert(extras.next(d,1001)==IAT);
-  assert(extras.next(d,1002)==SPEED);
-  d.extraMask=0;
-  for (unsigned i=0;i<10;++i) {
-    FieldId id=extras.next(d,2000+i);
-    assert(id==RPM || id==SPEED);
-  }
-  std::cout << "Pruebas correctas: OBD, mezcla, extras, prioridad y plan por pagina.\n";
+  std::cout << "Pruebas correctas: OBD, planificador por pantalla, extras y configuracion de pantallas.\n";
 }

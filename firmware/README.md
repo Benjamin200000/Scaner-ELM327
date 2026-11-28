@@ -85,22 +85,14 @@ El firmware no depende de la marca: usa deteccion automatica de protocolo (`ATSP
 - Lo que la ECU no ofrece aparece como N/D. Muchos diesel no informan lambda de banda ancha ni temperatura de aceite por OBD-II estandar.
 - Requiere un vehiculo con OBD-II/EOBD (en general gasolina desde 2001 y diesel desde 2004 en Europa; en Chile depende del mercado de origen del modelo).
 
-## Dos paginas: un solo programa
+## Pantallas de la OLED (3, configurables desde la pagina)
 
-Se carga una sola vez `GolfDashboard.ino`; no se necesitan dos pantallas fisicas ni dos programas.
-
-- **Pagina 1:** RPM, velocidad km/h, refrigerante y aceite si la ECU lo ofrece. Mantiene las consultas rapidas de RPM y velocidad.
-- **Pagina 2:** MAF en g/s, lambda reportada por sonda de banda ancha y `AFR calc`. La pagina de mezcla consulta alternadamente MAF y lambda; por defecto no consulta los parametros ocultos de la primera pagina. Al volver a la primera se reanudan RPM/velocidad y temperaturas.
-- Para cambiar, pulsar y soltar **BOOT** (GPIO0) con el programa ya ejecutandose. Una pulsacion de unos 0,2 segundos basta. No mantener BOOT al encender o reiniciar: eso activa el modo de carga del ESP32.
-- Alternativa desde el Monitor serie a 115200: enviar la letra **p**. No se requiere un pulsador adicional. La lectura del boton tiene antirrebote y no interrumpe la consulta OBD en curso.
-
-La segunda pagina **no garantiza que el Golf entregue lambda medida**. Se comprueba el mapa de soporte antes de consultar. Se usa el sensor 1 de banda ancha: PID **0124**, o **0134** si el primero no esta disponible. No se usa **0144** (lambda solicitada), ni se infiere AFR a partir del voltaje de una sonda estrecha o del MAF solo. Tampoco se sustituye el sensor 1 por una sonda posterior al catalizador.
-
-`AFR calc = lambda reportada × STOICHIOMETRIC_AFR`. La constante inicial de Config.h es **14.7** y representa una referencia de gasolina, no una identificacion del combustible de tu tanque. Cambiarla si se conoce otra referencia estequiometrica. El AFR se muestra siempre como **calculado**; no es una medicion independiente de masa de combustible ni una comprobacion de exactitud del sensor. Si falta lambda, el AFR tambien aparece N/D o --. Con lambda caducada, ambos muestran OLD.
-
-`WB24` o `WB34` en la cabecera indica el PID elegido. MAF usa PID **0110**, `(256A+B)/100` g/s; lambda usa `(256A+B)/32768` de la respuesta de cuatro bytes de 0124/0134. Se rechazan tramas incompletas y lambda cero. Un valor cero de MAF, por ejemplo con motor detenido, no se trata como falta de dato.
-
-Los datos de la pagina oculta pueden caducar y aparecer OLD brevemente al regresar, hasta recibir respuestas nuevas. La segunda pagina no consume consultas mientras esta oculta, salvo parametros seleccionados explicitamente como extras desde el movil. Para comprobar su rapidez, el monitor serie muestra tambien tasas MAF/lambda y milisegundos por consulta.
+- En la pagina, seccion **Pantallas de la OLED**: para cada una de las 3 pantallas se elige el diseno y los datos en orden de prioridad. Disenos: apagada, 1 dato grande, 2 datos (el primero mas grande), 4 datos y **tacometro**.
+- El **tacometro** muestra las RPM con aguja (escala 0-7000, zona roja desde 6000), el valor real en numeros y un dato chico arriba a la izquierda. La aguja se anima hacia la ultima lectura real en unos 0,3 s; es solo visual, el numero es la lectura.
+- Se consultan primero los datos de la pantalla visible, en el orden elegido; los lentos (temperaturas, bateria, correccion larga) respetan un intervalo minimo. Los marcados en "Consultas adicionales" se intercalan de a uno.
+- Una pulsacion corta de **BOOT** pasa a la siguiente pantalla encendida; tambien los botones Pantalla 1/2/3 de la pagina. Mantener BOOT 3 s vuelve al modo configuracion.
+- Por defecto: pantalla 1 con RPM, velocidad, refrigerante y bateria; pantalla 2 con correccion corta, correccion larga, sonda O2 y avance; pantalla 3 con el tacometro.
+- `tests/obd_codec_test.cpp` prueba el planificador y la configuracion. El dibujo se reviso con un simulador de la OLED en el computador (mismo codigo y fuente de Adafruit GFX); falta verlo en la pantalla real.
 
 ## Cableado
 
