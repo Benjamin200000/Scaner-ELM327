@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <ctype.h>
+#include <stdlib.h>
 
 namespace Obd {
 inline int hex(char c) {
@@ -59,6 +60,18 @@ inline bool bitmap(const char* response, uint8_t base, uint32_t& bits) {
   }
   if (any) bits = all;
   return any;
+}
+
+// Tension de bateria medida por el ELM327 (ATRV), p. ej. "12.4V".
+inline bool voltage(const char* response, float& result) {
+  const char* p = response;
+  while (*p && !(*p >= '0' && *p <= '9')) ++p;
+  if (!*p) return false;
+  char* end = nullptr;
+  const float v = strtof(p, &end);
+  if (end == p || v < 5.0f || v > 20.0f) return false;
+  result = v;
+  return true;
 }
 
 // Protocolo informado por ATDPN ("A6" = automatico, ISO 15765 CAN 11 bit 500k).
@@ -127,6 +140,17 @@ inline bool value(const char* response, uint8_t pid, float& result) {
     if (!payload(response, pid, b, 1)) return false;
     result = (pid == 0x0D || pid == 0x0B) ? b[0] : int(b[0]) - 40;
     if (pid == 0x0B) result /= 100.0f; // bar absolutos, no sobrepresion.
+  } else if (pid == 0x06 || pid == 0x07) {
+    // Correccion de combustible corta/larga banco 1: (A-128)*100/128 %.
+    if (!payload(response, pid, b, 1)) return false;
+    result = (int(b[0]) - 128) * 100.0f / 128.0f;
+  } else if (pid == 0x0E) {
+    if (!payload(response, pid, b, 1)) return false;
+    result = b[0] / 2.0f - 64.0f;  // grados antes del PMS
+  } else if (pid == 0x14 || pid == 0x15) {
+    // Sonda O2 de salto (banco 1, sensor 1 o 2): A/200 V. B es su correccion.
+    if (!payload(response, pid, b, 2)) return false;
+    result = b[0] * 0.005f;
   } else return false; // PID44 es consigna; no es lambda medida.
   return true;
 }

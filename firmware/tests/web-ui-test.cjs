@@ -5,13 +5,13 @@ const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 (async () => {
   const html = fs.readFileSync(path.join(__dirname, '../web/panel.html'), 'utf8');
-  const values = [900, 0, 92, null, 12.34, null, 28, 0.35, 25, 3, 14.1];
+  const values = [900, 0, 92, null, 12.34, null, 28, 0.35, 25, 3, 14.1, -2.3, 7.8, 12.5, 0.45, 0.62, 12.6];
   const data = {
     state: 'OBD conectado', page: 0, mask: 0, rpmHz: 5.5, speedHz: 5,
     reference: 14.7, afr: null,
     fields: values.map((value, i) => ({
       support: value === null ? 0 : 1, value, age: value === null ? null : 100,
-      stale: false, digits: i === 5 ? 3 : [4, 7, 10].includes(i) ? 2 : 0
+      stale: false, digits: [5, 14, 15].includes(i) ? 3 : [4, 7, 10].includes(i) ? 2 : [11, 12, 13, 16].includes(i) ? 1 : 0
     }))
   };
   let failLive = false;
@@ -41,12 +41,17 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       return route.fulfill({ status: 200, contentType: 'text/html', body: html });
     });
     await page.goto('http://golf.local/');
-    await page.waitForFunction(() => document.querySelectorAll('#cards .card').length === 12);
+    await page.waitForFunction(() => document.querySelectorAll('#cards .card').length === 18);
     assert.equal(await page.locator('#cards .value').nth(0).textContent(), '900');
     assert.equal(await page.locator('#cards .value').nth(1).textContent(), '0');
     assert.equal(await page.locator('#cards .value').nth(3).textContent(), 'N/D');
     assert.equal(await page.locator('#cards .value').nth(4).textContent(), '12.34');
-    assert.equal(await page.locator('#cards .value').nth(11).textContent(), 'N/D');
+    assert.equal(await page.locator('#cards .value').nth(17).textContent(), 'N/D');
+    // Datos nuevos del Golf 2.0 8V: correcciones, avance, sondas O2 y bateria.
+    assert.equal(await page.locator('#cards .value').nth(11).textContent(), '-2.3');
+    assert.equal(await page.locator('#cards .value').nth(14).textContent(), '0.450');
+    assert.equal(await page.locator('#cards .value').nth(16).textContent(), '12.6');
+    assert.equal(await page.locator('#cards .card').nth(16).locator('div').first().textContent(), 'Batería (medida por el ELM327)');
     assert(await page.locator('#extras input[value="5"]').isDisabled());
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.getByRole('button', { name: 'OLED: mezcla' }).click();
@@ -71,7 +76,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.equal(await page.locator('#pin').inputValue(), '');
     data.fields[5] = { support: 1, value: 1, age: 50, stale: false, digits: 3 };
     data.afr = 14.7;
-    await page.waitForFunction(() => document.querySelectorAll('#cards .value')[11].textContent === '14.70');
+    await page.waitForFunction(() => document.querySelectorAll('#cards .value')[17].textContent === '14.70');
     if (process.env.GOLF_SCREENSHOT) await page.screenshot({ path: process.env.GOLF_SCREENSHOT, fullPage: true });
     // Modo configuracion: Bluetooth apagado hasta pulsar Conectar.
     data.bt = false;
@@ -101,6 +106,9 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.getByRole('button', { name: 'Actualizar firmware' }).click();
     for (let i = 0; i < 50 && !posts.some(p => p.path === '/api/update'); i++) await page.waitForTimeout(100);
     assert(posts.some(p => p.path === '/api/update'), 'no se envio la actualizacion');
+    // Firmware anterior con 11 datos: la pagina no debe romperse.
+    { const all = data.fields; data.fields = all.slice(0, 11); await page.waitForTimeout(1200);
+      assert.equal(await page.locator('#cards .value').nth(16).textContent(), '—'); data.fields = all; }
     // Diesel informado por la ECU (PID 51): la referencia del AFR cambia y se indica.
     data.fuel = 'diesel'; data.reference = 14.5;
     await page.waitForFunction(() => document.querySelector('#cards').lastElementChild.textContent.includes('14.50 (diesel, informado por la ECU)'));

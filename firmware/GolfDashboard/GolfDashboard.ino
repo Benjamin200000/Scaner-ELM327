@@ -1,5 +1,5 @@
 /* Golf MK4/A4: tablero OBD de lectura. No modifica la ECU ni borra DTC.
- * Arduino-ESP32 3.3.4 / ESP32 Dev Module / particion Huge APP.
+ * Arduino-ESP32 3.3.4 / ESP32 Dev Module / particion Minimal SPIFFS (1.9MB APP with OTA).
  * Bluetooth clasico SPP + OLED SSD1306 128x64 I2C.
  */
 #include <Arduino.h>
@@ -35,7 +35,8 @@ bool useBle = true;
 // Nombres vistos en la ultima busqueda BLE, para mostrarlos en la pagina.
 char foundNames[160] = "";
 Adafruit_SSD1306 oled(128, 64, &Wire, -1, OLED_I2C_HZ, OLED_I2C_HZ);
-constexpr uint8_t PIDS[] = {0x0C, 0x0D, 0x05, 0x5C, 0x10, 0x00, 0x0F, 0x0B, 0x04, 0x11, 0x42};
+constexpr uint8_t PIDS[] = {0x0C, 0x0D, 0x05, 0x5C, 0x10, 0x00, 0x0F, 0x0B, 0x04, 0x11, 0x42,
+                                 0x06, 0x07, 0x0E, 0x14, 0x15, 0x00};
 Dashboard shared;
 AdapterSettings adapter;
 Preferences preferences;
@@ -146,7 +147,7 @@ void sendLive(AsyncWebServerRequest* request) {
   out += ",\"fields\":[";
   for (unsigned id = 0; id < FIELD_COUNT; ++id) {
     const Reading& r = d.fields[id];
-    bool fast = d.page == 0 ? (id == RPM || id == SPEED) : (id == MAF || id == LAMBDA);
+    bool fast = d.page == 0 ? (id == RPM || id == SPEED) : (id == MAF || id == LAMBDA || id == STFT || id == O2S1);
     uint32_t limit = fast ? FAST_STALE_MS : id == COOLANT ? COOLANT_STALE_MS : id == OIL ? OIL_STALE_MS : EXTRA_STALE_MS;
     bool stale = r.valid && (d.link != Link::Ready || uint32_t(now-r.at) > limit);
     if (id) out += ',';
@@ -156,7 +157,8 @@ void sendLive(AsyncWebServerRequest* request) {
     out += ",\"age\":";
     out += r.valid ? String(uint32_t(now-r.at)) : "null";
     out += ",\"stale\":"; out += stale ? "true" : "false";
-    out += ",\"digits\":"+String(id == LAMBDA ? 3 : id == MAF || id == MAP || id == VOLTAGE ? 2 : 0)+"}";
+    out += ",\"digits\":"+String(id == LAMBDA || id == O2S1 || id == O2S2 ? 3 : id == MAF || id == MAP || id == VOLTAGE ? 2 :
+                                  id == STFT || id == LTFT || id == ADVANCE || id == BATTERY ? 1 : 0)+"}";
   }
   out += "]}";
   AsyncWebServerResponse* response = request->beginResponse(200, "application/json", out);
@@ -244,7 +246,13 @@ void configureNetwork() {
     out += ",\"bloqueMayor\":" + String(ESP.getMaxAllocHeap());
     out += ",\"minimoHistorico\":" + String(ESP.getMinFreeHeap());
     out += ",\"equiposWifi\":" + String(WiFi.softAPgetStationNum());
-    out += ",\"enlace\":" + String(static_cast<unsigned>(snapshot().link)) + "}";
+    const Dashboard d = snapshot();
+    char bits[64];
+    snprintf(bits, sizeof(bits), "%08lX\",\"pids20\":\"%08lX\",\"pids40\":\"%08lX",
+             (unsigned long)d.pidBits[0], (unsigned long)d.pidBits[1], (unsigned long)d.pidBits[2]);
+    out += ",\"enlace\":" + String(static_cast<unsigned>(d.link));
+    out += ",\"protocolo\":" + String(d.protocol);
+    out += ",\"pids00\":\"" + String(bits) + "\"}";
     AsyncWebServerResponse* response = request->beginResponse(200,"application/json",out);
     response->addHeader("Cache-Control","no-store"); request->send(response);
   });
@@ -268,7 +276,7 @@ void configureNetwork() {
   });
   web.on("/api/extras",HTTP_POST,[](AsyncWebServerRequest* request) {
     if (!allowWebWrite(request)) return;
-    String mask = postArg(request,"mask"); bool valid = mask.length() > 0 && mask.length() <= 4;
+    String mask = postArg(request,"mask"); bool valid = mask.length() > 0 && mask.length() <= 6;
     for (unsigned i=0; i<mask.length(); ++i) if (mask[i]<'0'||mask[i]>'9') valid=false;
     uint32_t number = mask.toInt();
     if (!valid || number >= (uint32_t(1)<<FIELD_COUNT)) {request->send(400,"text/plain","Seleccion invalida");return;}
@@ -432,6 +440,7 @@ bool initializeElm() {
   // esa direccion, se vuelve a la consulta general de OBD-II.
   if (at("ATDPN", false)) {
     const uint8_t protocol = Obd::protocolNumber(response);
+    portENTER_CRITICAL(&guard); shared.protocol = protocol; portEXIT_CRITICAL(&guard);
     const char* engine = Obd::isCan11(protocol) ? "ATSH7E0" : Obd::isCan29(protocol) ? "ATSH18DA10F1" : nullptr;
     const char* general = Obd::isCan11(protocol) ? "ATSH7DF" : "ATSH18DB33F1";
     uint32_t engineBits = 0;
@@ -445,8 +454,9 @@ bool initializeElm() {
       Serial.printf("Protocolo %u: consulta general OBD-II.\n", protocol);
     }
   }
-  for (FieldId id : {RPM, SPEED, COOLANT, MAF, IAT, MAP, LOAD, THROTTLE})
+  for (FieldId id : {RPM, SPEED, COOLANT, MAF, IAT, MAP, LOAD, THROTTLE, STFT, LTFT, ADVANCE, O2S1, O2S2})
     setSupport(id, Obd::supported(bits0, 0x00, PIDS[id]) ? Support::Yes : Support::No);
+  setSupport(BATTERY, Support::Yes);  // la mide el ELM327, no depende de la ECU
 
   // No consultar 015C a ciegas de forma continua: comprobar primero el soporte.
   Support oil = Support::Unknown;
@@ -481,6 +491,7 @@ bool initializeElm() {
   setSupport(LAMBDA, lambda);
   portENTER_CRITICAL(&guard);
   shared.lambdaPid = lambdaPid;
+  shared.pidBits[0] = bits0; shared.pidBits[1] = bits20; shared.pidBits[2] = bits40;
   shared.fuelType = fuelType;
   ++shared.revision;
   portEXIT_CRITICAL(&guard);
@@ -596,10 +607,18 @@ void obdTask(void*) {
       }
       const uint8_t pid = id == LAMBDA ? d.lambdaPid : PIDS[id];
       const uint32_t sentAt = millis();
-      if (!query(pid)) break;
-      const uint32_t receivedAt = millis();
       float value;
-      if (Obd::value(response, pid, value)) {
+      bool ok;
+      if (id == BATTERY) {
+        // Tension en el pin 16 del OBD, medida por el propio ELM327.
+        if (command("ATRV", PID_RESPONSE_MS) != Reply::Complete) break;
+        ok = Obd::voltage(response, value);
+      } else {
+        if (!query(pid)) break;
+        ok = Obd::value(response, pid, value);
+      }
+      const uint32_t receivedAt = millis();
+      if (ok) {
         portENTER_CRITICAL(&guard);
         Reading& r = shared.fields[id];
         r.value = value; r.at = receivedAt; r.valid = true;
@@ -681,6 +700,20 @@ void render(const Dashboard& d) {
     oled.setCursor(0, 56); oled.printf("R:%.1f V:%.1f Hz", d.rpmHz, d.speedHz);
   } else {
     oled.print("2/2 MEZCLA");
+    if (d.fields[MAF].support == Support::No && d.fields[LAMBDA].support == Support::No) {
+      // Sin MAF ni banda ancha: correcciones de combustible y sonda O2 de salto.
+      oled.setCursor(0, 14); oled.print("CORR CORTA %");
+      oled.setTextSize(2); oled.setCursor(80, 10);
+      printValue(d.fields[STFT], now, FAST_STALE_MS, 1);
+      oled.setTextSize(1); oled.setCursor(0, 32); oled.print("SONDA O2 V");
+      oled.setTextSize(2); oled.setCursor(68, 28);
+      printValue(d.fields[O2S1], now, FAST_STALE_MS, 3);
+      oled.setTextSize(1); oled.setCursor(0, 50); oled.print("CORR LARGA %");
+      oled.setTextSize(2); oled.setCursor(80, 46);
+      printValue(d.fields[LTFT], now, COOLANT_STALE_MS, 1);
+      oled.display();
+      return;
+    }
     if (d.lambdaPid) { oled.setCursor(90, 0); oled.printf("WB%02X", d.lambdaPid); }
     oled.setCursor(0, 14); oled.print("MAF g/s");
     oled.setTextSize(2); oled.setCursor(52, 10);

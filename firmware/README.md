@@ -67,6 +67,14 @@ El panel esta en `web/panel.html`. Despues de editarlo, correr `python3 -I tools
 - Tras conectar al ELM por nombre se guarda su MAC y las conexiones siguientes no escanean. Se puede borrar desde el panel.
 - La potencia Wi-Fi se fija en 11 dBm para reducir picos de consumo con Wi-Fi y Bluetooth juntos.
 
+### Datos disponibles
+
+Ademas de RPM, velocidad, temperaturas, MAP, carga y acelerador: correccion corta y larga de combustible (PID 06/07), avance de encendido (0E), voltaje de las sondas O2 antes y despues del catalizador (14/15) y tension de bateria medida por el propio ELM327 (ATRV, no depende de la ECU). Se eligen en "Consultas adicionales".
+
+Cada auto informa un subconjunto; `/diag` muestra el protocolo y los mapas de PIDs (`pids00`, `pids20`, `pids40`). Ejemplo, Golf 2.0 8V ME7.5 por K-Line (protocolo 4): informa MAP pero no MAF, sonda O2 de salto pero no banda ancha, y no informa temperatura de aceite ni tension de ECU. En autos sin MAF ni banda ancha, la pagina 2 de la OLED muestra correccion corta, sonda O2 y correccion larga en lugar de MAF/lambda/AFR.
+
+Datos que algunos programas muestran del motor VAG (por ejemplo bloques de medicion: temperatura de aceite, tension de bateria vista por la ECU) no son OBD-II estandar y este firmware no los lee.
+
 ### Otros vehiculos (no solo VAG)
 
 El firmware no depende de la marca: usa deteccion automatica de protocolo (`ATSP0`: CAN 11/29 bit, ISO 9141, KWP2000 y J1850) y solo datos OBD-II estandar (modo 01).

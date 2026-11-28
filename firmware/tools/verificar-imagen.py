@@ -1,7 +1,7 @@
 """Verifica una imagen completa de ESP32 antes de publicarla.
 
 Comprueba tamaño (4 MiB), cabeceras de bootloader y aplicación (ESP32
-original, DIO, 40 MHz, 4 MB) y la tabla de particiones Huge APP.
+original, DIO, 40 MHz, 4 MB) y la tabla con dos particiones de programa (OTA).
 Uso: python3 -I verificar-imagen.py imagen.bin
 """
 import struct
