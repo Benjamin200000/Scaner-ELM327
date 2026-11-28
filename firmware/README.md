@@ -78,7 +78,8 @@ Datos que algunos programas muestran del motor VAG (por ejemplo bloques de medic
 ### Bloques de medicion VAG (experimental)
 
 - En la pagina, seccion **Bloques de medicion VAG**: numero de bloque y **Leer bloque**. Muestra hasta 4 valores con su formula y, en "Ver comunicacion con la ECU", cada comando y respuesta.
-- Secuencia por el ELM327 (solo K-Line KWP2000, protocolos 4 y 5): `ATPC`, `ATSH8101F1` (pedidos a la direccion 01, motor), `ATIIA01`, `ATSP4`/`ATSP5`, `10 89` (sesion de diagnostico VAG) y `21 XX` (leer el bloque). Despues vuelve a iniciar OBD-II desde cero. Solo servicios de lectura.
+- Por el ELM327 (solo K-Line KWP2000, protocolos 4 y 5) se prueban tres formas y se usa la primera que responda: A) la misma sesion OBD-II con pedidos al motor (`ATSH8110F1`, `21 XX`, y si hace falta `10 89`); B) inicio lento a la direccion VAG 01 sin exigir palabras clave estandar (`ATSH8101F1`, `ATIIA01`, `ATKW0`, `ATSP4`, `10 89`, `21 XX`); C) inicio rapido a la 01 (`ATSP5`). Despues vuelve a iniciar OBD-II desde cero. Solo servicios de lectura.
+- Primera prueba en el Golf del usuario (solo la forma B, sin ATKW0): el ELM327 acepto la preparacion pero la ECU no respondio (`NO DATA`) a `10 89` ni a `21 04`. Si las tres formas fallan, lo mas probable es que esa ECU use KW1281 en la direccion 01, que el ELM327 no maneja (hace falta el cable KKL).
 - Formulas de los valores: gmenounos/kw1281test (MIT), en `GolfDashboard/VagBlocks.h`, con pruebas en `tests/vag_blocks_test.cpp`.
 - No probado con el auto: si la ECU no acepta la secuencia, el registro muestra en que paso fallo para ajustarla (por ejemplo con el registro de comunicacion de Car Scanner).
 

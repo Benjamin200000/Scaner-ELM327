@@ -59,7 +59,7 @@ std::atomic<bool> restartRequested{false};
 bool updateAccepted = false;
 // Bloque VAG pedido desde la pagina (-1 = ninguno) y ultimo resultado (JSON).
 std::atomic<int> vagRequested{-1};
-char vagResult[1600] = "{\"estado\":\"sin lecturas\"}";
+char vagResult[2200] = "{\"estado\":\"sin lecturas\"}";
 String updateMessage;
 bool wifiOn = false;
 String webToken;
@@ -393,7 +393,9 @@ void configureNetwork() {
       request->send(400,"text/plain; charset=utf-8","Numero de bloque invalido (0 a 255)."); return;
     }
     if (snapshot().link != Link::Ready) {
-      request->send(409,"text/plain; charset=utf-8","Primero conecta el ELM327 al auto."); return;
+      request->send(409,"text/plain; charset=utf-8", snapshot().link == Link::Initializing
+        ? "El ELM327 se esta reconectando (por ejemplo, despues de leer un bloque). Espera unos segundos."
+        : "Primero conecta el ELM327 al auto."); return;
     }
     char pending[48];
     snprintf(pending, sizeof(pending), "{\"bloque\":%ld,\"estado\":\"leyendo\"}", block);
@@ -633,7 +635,7 @@ void waitOrReconfigure(uint32_t ms) {
 // inicia OBD-II desde cero. Solo para K-Line con KWP2000 (protocolos 4 y 5).
 void runVagRead(uint8_t block) {
   String log;
-  log.reserve(900);
+  log.reserve(1400);
   auto step = [&](const char* cmd, uint32_t timeout) {
     const Reply r = command(cmd, timeout);
     if (log.length()) log += " ; ";
@@ -652,17 +654,49 @@ void runVagRead(uint8_t block) {
     estado = "no disponible";
     log = "Bloques VAG solo por K-Line KWP2000 (protocolo 4 o 5); este auto usa el " + String(protocol) + ".";
   } else {
-    step("ATPC", 2000);
-    step("ATSH8101F1", 2000);
-    step("ATIIA01", 2000);
-    step(protocol == 5 ? "ATSP5" : "ATSP4", 2000);
-    step("1089", 8000);  // incluye el inicio a 5 baudios (~3 s)
+    // Se prueban tres formas, en orden, y se usa la primera que responda:
+    //  A) la misma sesion OBD-II, con pedidos dirigidos al motor (10): sin
+    //     reiniciar el bus; algunas ECU atienden ahi los servicios VAG.
+    //  B) inicio lento (5 baudios) a la direccion VAG 01, sin exigir las
+    //     palabras clave estandar (ATKW0).
+    //  C) inicio rapido a la direccion 01 (protocolo 5).
+    // Si ninguna responde, lo mas probable es que la ECU use KW1281 en la
+    // direccion 01, que el ELM327 no maneja (hace falta el cable KKL).
     char cmd[8];
     snprintf(cmd, sizeof(cmd), "21%02X", block);
-    const Reply r = step(cmd, 4000);
     VagValue v[4];
     uint8_t nrc = 0;
-    const int count = r == Reply::Complete ? vagParseBlock(response, block, v, &nrc) : 0;
+    int count = 0;
+    auto tryRead = [&](const char* label) {
+      log += String(log.length() ? " ; " : "") + "[" + label + "]";
+      Reply r = step(cmd, 4000);
+      count = r == Reply::Complete ? vagParseBlock(response, block, v, &nrc) : 0;
+      if (count == 0 && r == Reply::Complete) {  // quiza requiere abrir la sesion VAG
+        step("1089", 4000);
+        r = step(cmd, 4000);
+        count = r == Reply::Complete ? vagParseBlock(response, block, v, &nrc) : 0;
+      }
+      return count != 0;
+    };
+    step("ATSH8110F1", 2000);
+    bool done = tryRead("A: sesion OBD, motor 10");
+    if (!done) {
+      step("ATPC", 2000);
+      step("ATSH8101F1", 2000);
+      step("ATIIA01", 2000);
+      step("ATKW0", 2000);
+      step("ATSP4", 2000);
+      step("1089", 8000);  // incluye el inicio a 5 baudios (~3 s)
+      done = tryRead("B: inicio lento, direccion 01");
+    }
+    if (!done) {
+      step("ATPC", 2000);
+      step("ATSH8101F1", 2000);
+      step("ATSP5", 2000);
+      step("1089", 6000);
+      done = tryRead("C: inicio rapido, direccion 01");
+    }
+    step("ATKW1", 2000);
     if (count > 0) {
       estado = "ok";
       for (int i = 0; i < count; ++i) {
@@ -674,6 +708,8 @@ void runVagRead(uint8_t block) {
       char t[40];
       snprintf(t, sizeof(t), "rechazado por la ECU (7F 21 %02X)", nrc);
       estado = t;
+    } else {
+      estado = "sin respuesta en las 3 formas (posible KW1281: requiere cable KKL)";
     }
   }
   const String out = "{\"bloque\":" + String(block) + ",\"estado\":" + jsonText(estado.c_str()) +
