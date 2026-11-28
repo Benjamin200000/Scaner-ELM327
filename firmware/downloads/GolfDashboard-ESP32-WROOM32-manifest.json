@@ -5,10 +5,10 @@
   "flash_frequency_MHz": 40,
   "write_address": "0x0",
   "source": "firmware/GolfDashboardWiFi/GolfDashboardWiFi.ino",
-  "source_sha256": "e0cb39b27c3e916551455d6843063899557e763da990e4472bebcbb1abdec6b9",
-  "merged_sha256": "dade34fea5bad5a22c3c2467245d5d03b905523f52c83b101a5433f2547bb75c",
+  "source_sha256": "50a7665530fc042c6e5cf27115240cb787cadfabc59867294cd9c8bb67fe3364",
+  "merged_sha256": "da4a8e9b7c743a712026d8e46bd17b33eefb99281d636219da4bd813b31ee309",
   "core": "esp32:esp32@3.3.4",
   "libraries": ["Adafruit SSD1306 2.5.15", "Adafruit GFX Library 1.12.4", "Adafruit BusIO 1.17.4", "ESP Async WebServer 3.12.1", "Async TCP 3.5.0"],
-  "commit": "a2c08f5c8ff1f586dfa6413dbd274dea8b69d494",
+  "commit": "0b1dcf95ca0b2d90a8a14c962ea46ef6134f6b0e",
   "hardware_tested": false
 }
