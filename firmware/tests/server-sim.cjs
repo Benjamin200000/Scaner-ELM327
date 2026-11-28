@@ -17,7 +17,7 @@ const zlib = require('node:zlib');
 const html = zlib.gzipSync(fs.readFileSync(path.join(__dirname, '../web/panel.html')));
 const live = JSON.stringify({
   state: 'OBD conectado', page: 0, mask: 0, rpmHz: 5, speedHz: 5, reference: 14.7, afr: null,
-  fields: Array.from({ length: 17 }, () => ({ support: 1, value: 1, age: 100, stale: false, digits: 0 })),
+  fields: Array.from({ length: 18 }, () => ({ support: 1, value: 1, age: 100, stale: false, digits: 0 })),
 });
 
 function responder(pedido) {

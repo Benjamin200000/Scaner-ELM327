@@ -2,7 +2,7 @@
 #include <stdint.h>
 
 enum FieldId { RPM, SPEED, COOLANT, OIL, MAF, LAMBDA, IAT, MAP, LOAD, THROTTLE, VOLTAGE,
-               STFT, LTFT, ADVANCE, O2S1, O2S2, BATTERY, FIELD_COUNT };
+               STFT, LTFT, ADVANCE, O2S1, O2S2, BATTERY, MAF_CALC, FIELD_COUNT };
 enum class Support : uint8_t { Unknown, Yes, No };
 enum class Link : uint8_t { Connecting, Initializing, Ready, Recovering };
 enum class Reply { Complete, Timeout, Disconnected, Overflow };

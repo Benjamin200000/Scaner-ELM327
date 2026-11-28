@@ -45,6 +45,8 @@ inline uint8_t screenFields(const ScreenConfig& s, uint8_t out[5]) {
   };
   if (s.layout == LAYOUT_GAUGE) add(RPM);
   for (uint8_t i = 0; i < layoutSlots(s.layout); ++i) add(s.slot[i]);
+  // El caudal calculado usa RPM y temperatura de admision: se consultan tambien.
+  for (uint8_t i = 0; i < n; ++i) if (out[i] == MAF_CALC) { add(RPM); add(IAT); break; }
   return n;
 }
 

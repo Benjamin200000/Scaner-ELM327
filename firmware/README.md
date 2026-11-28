@@ -73,6 +73,8 @@ Ademas de RPM, velocidad, temperaturas, MAP, carga y acelerador: correccion cort
 
 Cada auto informa un subconjunto; `/diag` muestra el protocolo y los mapas de PIDs (`pids00`, `pids20`, `pids40`). Ejemplo, Golf 2.0 8V ME7.5 por K-Line (protocolo 4): informa MAP pero no MAF, sonda O2 de salto pero no banda ancha, y no informa temperatura de aceite ni tension de ECU. En autos sin MAF ni banda ancha, la pagina 2 de la OLED muestra correccion corta, sonda O2 y correccion larga en lugar de MAF/lambda/AFR.
 
+**Caudal de aire (calculado)**: en autos sin sensor MAF por OBD-II se estima con la formula de densidad del aire: MAP (PID 0B), RPM (0C), temperatura de admision (0F), cilindrada y eficiencia volumetrica. Cilindrada (2,0 L por defecto) y eficiencia (85 % por defecto) se ajustan en la pagina, bajo "Consultas adicionales". Es una estimacion, no la lectura de un sensor; en la OLED aparece como "MAF CALC". Car Scanner muestra un valor equivalente cuando el auto no informa MAF.
+
 Datos que algunos programas muestran del motor VAG (por ejemplo bloques de medicion: temperatura de aceite, tension de bateria vista por la ECU) no son OBD-II estandar y este firmware no los lee.
 
 ### Bloques de medicion VAG (experimental)

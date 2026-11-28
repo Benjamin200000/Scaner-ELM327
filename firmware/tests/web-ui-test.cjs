@@ -5,13 +5,13 @@ const assert = require('node:assert/strict');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 (async () => {
   const html = fs.readFileSync(path.join(__dirname, '../web/panel.html'), 'utf8');
-  const values = [900, 0, 92, null, 12.34, null, 28, 0.35, 25, 3, 14.1, -2.3, 7.8, 12.5, 0.45, 0.62, 12.6];
+  const values = [900, 0, 92, null, 12.34, null, 28, 0.35, 25, 3, 14.1, -2.3, 7.8, 12.5, 0.45, 0.62, 12.6, 4.61];
   const data = {
     state: 'OBD conectado', page: 0, mask: 0, rpmHz: 5.5, speedHz: 5,
     reference: 14.7, afr: null,
     fields: values.map((value, i) => ({
       support: value === null ? 0 : 1, value, age: value === null ? null : 100,
-      stale: false, digits: [5, 14, 15].includes(i) ? 3 : [4, 7, 10].includes(i) ? 2 : [11, 12, 13, 16].includes(i) ? 1 : 0
+      stale: false, digits: [5, 14, 15].includes(i) ? 3 : [4, 7, 10, 17].includes(i) ? 2 : [11, 12, 13, 16].includes(i) ? 1 : 0
     }))
   };
   let failLive = false;
@@ -44,12 +44,12 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       return route.fulfill({ status: 200, contentType: 'text/html', body: html });
     });
     await page.goto('http://golf.local/');
-    await page.waitForFunction(() => document.querySelectorAll('#cards .card').length === 18);
+    await page.waitForFunction(() => document.querySelectorAll('#cards .card').length === 19);
     assert.equal(await page.locator('#cards .value').nth(0).textContent(), '900');
     assert.equal(await page.locator('#cards .value').nth(1).textContent(), '0');
     assert.equal(await page.locator('#cards .value').nth(3).textContent(), 'N/D');
     assert.equal(await page.locator('#cards .value').nth(4).textContent(), '12.34');
-    assert.equal(await page.locator('#cards .value').nth(17).textContent(), 'N/D');
+    assert.equal(await page.locator('#cards .value').nth(18).textContent(), 'N/D');
     // Datos nuevos del Golf 2.0 8V: correcciones, avance, sondas O2 y bateria.
     assert.equal(await page.locator('#cards .value').nth(11).textContent(), '-2.3');
     assert.equal(await page.locator('#cards .value').nth(14).textContent(), '0.450');
@@ -79,7 +79,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.equal(await page.locator('#pin').inputValue(), '');
     data.fields[5] = { support: 1, value: 1, age: 50, stale: false, digits: 3 };
     data.afr = 14.7;
-    await page.waitForFunction(() => document.querySelectorAll('#cards .value')[17].textContent === '14.70');
+    await page.waitForFunction(() => document.querySelectorAll('#cards .value')[18].textContent === '14.70');
     if (process.env.GOLF_SCREENSHOT) await page.screenshot({ path: process.env.GOLF_SCREENSHOT, fullPage: true });
     // Modo configuracion: Bluetooth apagado hasta pulsar Conectar.
     data.bt = false;

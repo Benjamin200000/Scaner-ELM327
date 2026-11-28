@@ -38,7 +38,7 @@ bool useBle = true;
 char foundNames[160] = "";
 Adafruit_SSD1306 oled(128, 64, &Wire, -1, OLED_I2C_HZ, OLED_I2C_HZ);
 constexpr uint8_t PIDS[] = {0x0C, 0x0D, 0x05, 0x5C, 0x10, 0x00, 0x0F, 0x0B, 0x04, 0x11, 0x42,
-                                 0x06, 0x07, 0x0E, 0x14, 0x15, 0x00};
+                                 0x06, 0x07, 0x0E, 0x14, 0x15, 0x00, 0x0B};  // MAF_CALC pide MAP
 Dashboard shared;
 AdapterSettings adapter;
 Preferences preferences;
@@ -57,6 +57,9 @@ std::atomic<bool> wifiOffRequested{false};
 std::atomic<bool> restartRequested{false};
 // Actualizacion del firmware desde la pagina (segunda particion de programa).
 bool updateAccepted = false;
+// Caudal calculado: cilindrada (litros) y eficiencia volumetrica (0-1).
+float calcLiters = 2.0f;
+float calcEfficiency = 0.85f;
 // Bloque VAG pedido desde la pagina (-1 = ninguno) y ultimo resultado (JSON).
 std::atomic<int> vagRequested{-1};
 char vagResult[2200] = "{\"estado\":\"sin lecturas\"}";
@@ -180,7 +183,7 @@ void sendLive(AsyncWebServerRequest* request) {
     out += ",\"age\":";
     out += r.valid ? String(uint32_t(now-r.at)) : "null";
     out += ",\"stale\":"; out += stale ? "true" : "false";
-    out += ",\"digits\":"+String(id == LAMBDA || id == O2S1 || id == O2S2 ? 3 : id == MAF || id == MAP || id == VOLTAGE ? 2 :
+    out += ",\"digits\":"+String(id == LAMBDA || id == O2S1 || id == O2S2 ? 3 : id == MAF || id == MAP || id == VOLTAGE || id == MAF_CALC ? 2 :
                                   id == STFT || id == LTFT || id == ADVANCE || id == BATTERY ? 1 : 0)+"}";
   }
   out += "]}";
@@ -295,7 +298,8 @@ void configureNetwork() {
     AdapterSettings a = adapterSnapshot();
     AsyncWebServerResponse* response = request->beginResponse(200,"application/json",
       "{\"name\":"+jsonText(a.name)+",\"mac\":"+jsonText(a.mac)+",\"ble\":"+(preferences.getBool("ble", true) ? "true" : "false")+
-      ",\"screens\":"+jsonText(screensText().c_str())+"}");
+      ",\"screens\":"+jsonText(screensText().c_str())+
+      ",\"cil\":"+String(calcLiters,1)+",\"ve\":"+String(int(lroundf(calcEfficiency*100)))+"}");
     response->addHeader("Cache-Control","no-store"); request->send(response);
   });
   web.on("/api/page",HTTP_POST,[](AsyncWebServerRequest* request) {
@@ -412,6 +416,20 @@ void configureNetwork() {
     portEXIT_CRITICAL(&guard);
     AsyncWebServerResponse* response = request->beginResponse(200,"application/json",copy);
     response->addHeader("Cache-Control","no-store"); request->send(response);
+  });
+  // Parametros del caudal de aire calculado.
+  web.on("/api/calc",HTTP_POST,[](AsyncWebServerRequest* request) {
+    if (!allowWebWrite(request)) return;
+    const float liters = postArg(request,"cil").toFloat();
+    const float percent = postArg(request,"ve").toFloat();
+    if (liters < 0.5f || liters > 8.0f || percent < 50 || percent > 110) {
+      request->send(400,"text/plain; charset=utf-8","Cilindrada entre 0,5 y 8 L y eficiencia entre 50 y 110 %."); return;
+    }
+    preferences.putFloat("cil", liters);
+    preferences.putFloat("ve", percent / 100.0f);
+    calcLiters = liters;
+    calcEfficiency = percent / 100.0f;
+    request->send(200,"text/plain; charset=utf-8","Calculo guardado.");
   });
   // Configuracion de las 3 pantallas de la OLED.
   web.on("/api/screens",HTTP_POST,[](AsyncWebServerRequest* request) {
@@ -538,6 +556,9 @@ bool initializeElm() {
   for (FieldId id : {RPM, SPEED, COOLANT, MAF, IAT, MAP, LOAD, THROTTLE, STFT, LTFT, ADVANCE, O2S1, O2S2})
     setSupport(id, Obd::supported(bits0, 0x00, PIDS[id]) ? Support::Yes : Support::No);
   setSupport(BATTERY, Support::Yes);  // la mide el ELM327, no depende de la ECU
+  // Caudal calculado: posible si el auto informa MAP, RPM y temperatura de admision.
+  setSupport(MAF_CALC, Obd::supported(bits0, 0x00, 0x0B) && Obd::supported(bits0, 0x00, 0x0C) &&
+                       Obd::supported(bits0, 0x00, 0x0F) ? Support::Yes : Support::No);
 
   // No consultar 015C a ciegas de forma continua: comprobar primero el soporte.
   Support oil = Support::Unknown;
@@ -791,9 +812,23 @@ void obdTask(void*) {
       }
       const uint8_t pid = id == LAMBDA ? d.lambdaPid : PIDS[id];
       const uint32_t sentAt = millis();
-      float value;
+      float value = 0;
       bool ok;
-      if (id == BATTERY) {
+      bool inputsMissing = false;
+      if (id == MAF_CALC) {
+        // MAP real + RPM y temperatura recientes -> caudal calculado.
+        if (!query(0x0B)) break;
+        float mapBar;
+        ok = Obd::value(response, 0x0B, mapBar);
+        if (ok) {
+          const Reading& rpm = d.fields[RPM];
+          const Reading& iat = d.fields[IAT];
+          const uint32_t t = millis();
+          const bool fresh = rpm.valid && uint32_t(t - rpm.at) <= 3000 && iat.valid && uint32_t(t - iat.at) <= 60000;
+          value = fresh ? Obd::calcMaf(mapBar * 100.0f, rpm.value, iat.value, calcLiters, calcEfficiency) : -1;
+          if (value < 0) { ok = false; inputsMissing = true; }
+        }
+      } else if (id == BATTERY) {
         // Tension en el pin 16 del OBD, medida por el propio ELM327.
         if (command("ATRV", PID_RESPONSE_MS) != Reply::Complete) break;
         ok = Obd::voltage(response, value);
@@ -810,7 +845,7 @@ void obdTask(void*) {
         portEXIT_CRITICAL(&guard);
         failures = 0;
         ++counts[id];
-      } else {
+      } else if (!inputsMissing) {
         ++failures;
         Serial.printf("Sin lectura PID %02X: %s\n", pid, response);
         if (failures >= 8) break;
@@ -851,8 +886,8 @@ void printValue(const Reading& r, uint32_t now, uint32_t staleMs, uint8_t decima
 // ---- Pantallas OLED configurables ----
 // Etiquetas cortas (caben en un cuarto de pantalla) y decimales por dato.
 const char* const FIELD_LABEL[FIELD_COUNT] = {"RPM", "KM/H", "AGUA C", "ACEITE C", "MAF G/S", "LAMBDA",
-  "AIRE C", "MAP BAR", "CARGA %", "ACEL %", "ECU V", "CORTA %", "LARGA %", "AVANCE", "O2 ANT V", "O2 POST V", "BAT V"};
-const uint8_t FIELD_DIGITS[FIELD_COUNT] = {0, 0, 0, 0, 2, 3, 0, 2, 0, 0, 1, 1, 1, 1, 3, 3, 1};
+  "AIRE C", "MAP BAR", "CARGA %", "ACEL %", "ECU V", "CORTA %", "LARGA %", "AVANCE", "O2 ANT V", "O2 POST V", "BAT V", "MAF CALC"};
+const uint8_t FIELD_DIGITS[FIELD_COUNT] = {0, 0, 0, 0, 2, 3, 0, 2, 0, 0, 1, 1, 1, 1, 3, 3, 1, 2};
 // Escala del tacometro (rpm) y comienzo de la zona roja.
 static constexpr float GAUGE_MAX_RPM = 7000.0f;
 static constexpr float GAUGE_RED_RPM = 6000.0f;
@@ -1032,6 +1067,8 @@ void setup() {
   Serial.begin(115200);
   Serial.printf("\nGolf Dashboard: arranque por %s.\n", resetReasonText());
   preferences.begin("golfdash",false);
+  calcLiters = preferences.getFloat("cil", 2.0f);
+  calcEfficiency = preferences.getFloat("ve", 0.85f);
   defaultScreens(screens);
   if (preferences.getBytesLength("screens") == sizeof(screens)) {
     ScreenConfig stored[SCREEN_COUNT];

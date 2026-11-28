@@ -32,6 +32,14 @@ int main() {
   assert(Obd::voltage("ATRV\r13.9V\r", v) && std::fabs(v - 13.9f) < 1e-4);
   assert(!Obd::voltage("?\r>", v));
   assert(!Obd::voltage("0.2V\r", v));
+  // Caudal de aire calculado: 2,0 L, ralenti 850 rpm, MAP 33 kPa, aire 30 C, 85 %.
+  {
+    const float maf = Obd::calcMaf(33, 850, 30, 2.0f, 0.85f);
+    assert(maf > 4.4f && maf < 4.8f);                 // ~4,6 g/s, tipico de un 2.0 en ralenti
+    { const float full = Obd::calcMaf(100, 6000, 25, 2.0f, 0.85f); assert(full > 90 && full < 110); }  // plena carga ~99 g/s
+    assert(Obd::calcMaf(0, 850, 30, 2.0f, 0.85f) < 0);       // sin presion: invalido
+    assert(Obd::calcMaf(33, 850, 30, 0, 0.85f) < 0);         // sin cilindrada: invalido
+  }
   uint32_t bits = 0;
   // Mapa real del Golf del usuario: no informa MAF (10) ni tension ECU (42).
   assert(Obd::bitmap("4100BE3EB811\r", 0x00, bits));

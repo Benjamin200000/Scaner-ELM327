@@ -74,6 +74,18 @@ inline bool voltage(const char* response, float& result) {
   return true;
 }
 
+// Caudal de aire CALCULADO (densidad del aire x volumen aspirado), para autos
+// que informan MAP pero no MAF. No es una medicion: depende de la cilindrada y
+// de la eficiencia volumetrica configuradas. Motor de 4 tiempos.
+//   densidad = MAP / (287,05 J/kg K * temperatura en K)
+//   volumen  = cilindrada * RPM / 120 * eficiencia
+inline float calcMaf(float mapKPa, float rpm, float iatC, float liters, float efficiency) {
+  if (mapKPa <= 0 || rpm < 0 || liters <= 0 || efficiency <= 0 || iatC < -60 || iatC > 150) return -1;
+  const float density = (mapKPa * 1000.0f) / (287.05f * (iatC + 273.15f));      // kg/m3
+  const float volume = (liters / 1000.0f) * (rpm / 120.0f) * efficiency;        // m3/s
+  return density * volume * 1000.0f;                                            // g/s
+}
+
 // Protocolo informado por ATDPN ("A6" = automatico, ISO 15765 CAN 11 bit 500k).
 // Devuelve 1..9 (A = J1939 se devuelve 10) o 0 si no se entiende.
 inline uint8_t protocolNumber(const char* response) {
