@@ -42,7 +42,7 @@ El panel esta en `web/panel.html`. Despues de editarlo, correr `python3 -I tools
 
 ### Bluetooth LE (adaptadores compatibles con iPhone)
 
-- El firmware habla con ELM327 **Bluetooth LE** (los que funcionan con apps de iPhone: Vgate, Veepeak, LELink, clones "OBDII") y con los de **Bluetooth clasico** (SPP, solo Android). Se elige en la pagina; por defecto LE.
+- El firmware habla con ELM327 **Bluetooth LE** (biblioteca NimBLE-Arduino; con la BLE del core el adaptador del usuario no conectaba) (los que funcionan con apps de iPhone: Vgate, Veepeak, LELink, clones "OBDII") y con los de **Bluetooth clasico** (SPP, solo Android). Se elige en la pagina; por defecto LE.
 - El nombre por defecto es **OBDII**. En LE se busca por MAC, por nombre (sin distinguir mayusculas) o, si ninguno coincide, el adaptador mas cercano que anuncie un servicio ELM327 conocido (FFF0, FFE0, LELink, Nordic UART, 18F0). La pagina muestra los nombres BLE encontrados cerca.
 - El identificador largo que muestra el iPhone para un dispositivo BLE no es su MAC; no copiarlo en el campo MAC. Tras la primera conexion, la MAC real se guarda sola.
 
@@ -119,7 +119,7 @@ Alimentar el ESP32 por USB desde el PC o desde un cargador USB de automovil regu
 2. En Archivo > Preferencias > Gestor de URLs adicionales de tarjetas, agregar:
    `https://espressif.github.io/arduino-esp32/package_esp32_index.json`
 3. En Gestor de placas, instalar **esp32 by Espressif Systems, version 3.3.4**. El codigo usa la API `BluetoothSerial.setPin(pin, longitud)` de esa version; no se ha comprobado con el core 2.x.
-4. En el Gestor de bibliotecas, instalar **Adafruit SSD1306 2.5.15**, **Adafruit GFX Library 1.12.4** y su dependencia **Adafruit BusIO 1.17.4**, y ademas **ESP Async WebServer 3.12.1** y **Async TCP 3.5.0** (ambas de ESP32Async). Aceptar la instalacion de dependencias.
+4. En el Gestor de bibliotecas, instalar **Adafruit SSD1306 2.5.15**, **Adafruit GFX Library 1.12.4** y su dependencia **Adafruit BusIO 1.17.4**, y ademas **ESP Async WebServer 3.12.1** y **Async TCP 3.5.0** (ambas de ESP32Async) y **NimBLE-Arduino 2.5.2** (de h2zero), para los ELM327 Bluetooth LE. Aceptar la instalacion de dependencias.
 5. Descomprimir el paquete y abrir **GolfDashboard/GolfDashboard.ino**. Mantener juntos los archivos `.ino` y `.h` de esa carpeta.
 6. En Herramientas, seleccionar **ESP32 Dev Module**, CPU **240 MHz**, Flash **4 MB**, Partition Scheme **Minimal SPIFFS (1.9MB APP with OTA/190KB SPIFFS)** y Upload Speed **460800**. Seleccionar el puerto COM de la placa.
 7. Conectar un cable USB de datos y pulsar **Verificar** y despues **Subir**. Si queda en `Connecting...`, mantener BOOT pulsado hasta que empiece la escritura y soltarlo. Si falla la carga, bajar Upload Speed a **115200**. La velocidad de carga USB no determina la velocidad OBD.

@@ -68,7 +68,7 @@ jobs:
           arduino-cli core update-index --additional-urls "$ESP32_INDEX"
           arduino-cli core install esp32:esp32@3.3.4 --additional-urls "$ESP32_INDEX"
           arduino-cli lib install "Adafruit SSD1306@2.5.15" "Adafruit GFX Library@1.12.4" "Adafruit BusIO@1.17.4" \
-            "ESP Async WebServer@3.12.1" "Async TCP@3.5.0"
+            "ESP Async WebServer@3.12.1" "Async TCP@3.5.0" "NimBLE-Arduino@2.5.2"
           arduino-cli lib list
 
       - name: Compilar la versión de varios archivos (solo comprobación)
@@ -97,7 +97,7 @@ jobs:
             "source_sha256": "$(sha256sum firmware/GolfDashboardWiFi/GolfDashboardWiFi.ino | cut -d' ' -f1)",
             "merged_sha256": "$(cut -d' ' -f1 $D/GolfDashboard-ESP32-WROOM32-SHA256.txt)",
             "core": "esp32:esp32@3.3.4",
-            "libraries": ["Adafruit SSD1306 2.5.15", "Adafruit GFX Library 1.12.4", "Adafruit BusIO 1.17.4", "ESP Async WebServer 3.12.1", "Async TCP 3.5.0"],
+            "libraries": ["Adafruit SSD1306 2.5.15", "Adafruit GFX Library 1.12.4", "Adafruit BusIO 1.17.4", "ESP Async WebServer 3.12.1", "Async TCP 3.5.0", "NimBLE-Arduino 2.5.2"],
             "commit": "$GITHUB_SHA",
             "hardware_tested": false
           }

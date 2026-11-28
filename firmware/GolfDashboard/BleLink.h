@@ -1,56 +1,59 @@
 #pragma once
 #include <Arduino.h>
-#include <BLEDevice.h>
+#include <NimBLEDevice.h>
 
 // ELM327 por Bluetooth LE: los adaptadores "compatibles con iPhone" (Vgate,
-// Veepeak, LELink, clones). El iPhone no puede usar Bluetooth clasico con
-// estos adaptadores, asi que suelen ser BLE. Se comporta como el puerto serie
-// del Bluetooth clasico (available/read/write) para que el resto no cambie.
+// Veepeak, LELink, clones "OBDII"). Usa NimBLE-Arduino: con esta biblioteca
+// el adaptador del usuario conecto; con la BLE del core no. Se comporta como el
+// puerto serie del Bluetooth clasico (available/read/write).
 class BleElm {
  public:
   void begin(const char* deviceName) {
     if (started_) return;
-    BLEDevice::init(deviceName);
-    BLEDevice::setMTU(185);
+    NimBLEDevice::init(deviceName);
+    NimBLEDevice::setMTU(185);
     started_ = true;
   }
 
   // Busca por MAC, por nombre (sin distinguir mayusculas) o, si ninguno
   // coincide, el adaptador mas cercano que anuncie un servicio ELM327 conocido.
-  bool connect(const char* name, const char* mac, uint32_t scanSeconds = 5) {
+  bool connect(const char* name, const char* mac, uint32_t scanMs = 5000) {
     if (!started_) return false;
     disconnect();
     found_[0] = 0;
-    BLEScan* scan = BLEDevice::getScan();
+    NimBLEScan* scan = NimBLEDevice::getScan();
     scan->setActiveScan(true);
     scan->setInterval(100);
     scan->setWindow(80);
-    BLEScanResults* results = scan->start(scanSeconds, false);
-    const int count = results ? results->getCount() : 0;
-    int chosen = -1, byService = -1, bestRssi = -1000;
-    for (int i = 0; i < count; ++i) {
-      BLEAdvertisedDevice d = results->getDevice(i);
-      const String addr = d.getAddress().toString();
-      const String devName = d.haveName() ? d.getName() : String();
+    NimBLEScanResults results = scan->getResults(scanMs, false);
+    const NimBLEAdvertisedDevice* chosen = nullptr;
+    const NimBLEAdvertisedDevice* byService = nullptr;
+    int bestRssi = -1000;
+    for (int i = 0; i < results.getCount(); ++i) {
+      const NimBLEAdvertisedDevice* d = results.getDevice(i);
+      if (!d) continue;
+      const String addr = d->getAddress().toString().c_str();
+      const String devName = d->haveName() ? String(d->getName().c_str()) : String();
       if (devName.length()) appendFound(devName.c_str());
-      if (mac && mac[0] && addr.equalsIgnoreCase(mac)) { chosen = i; break; }
-      if (name && name[0] && devName.length() && devName.equalsIgnoreCase(name)) chosen = i;
-      if (advertisesElm(d) && d.getRSSI() > bestRssi) { byService = i; bestRssi = d.getRSSI(); }
+      if (mac && mac[0] && addr.equalsIgnoreCase(mac)) { chosen = d; break; }
+      if (name && name[0] && devName.length() && devName.equalsIgnoreCase(name)) chosen = d;
+      if (advertisesElm(d) && d->getRSSI() > bestRssi) { byService = d; bestRssi = d->getRSSI(); }
     }
-    if (chosen < 0) chosen = byService;
-    if (chosen < 0) { scan->clearResults(); return false; }
-    BLEAdvertisedDevice device = results->getDevice(chosen);
+    if (!chosen) chosen = byService;
+    if (!chosen) { scan->clearResults(); return false; }
+    if (!client_) client_ = NimBLEDevice::createClient();
+    // Conectar antes de borrar los resultados: el dispositivo vive en ellos.
+    const bool ok = client_->connect(chosen);
+    address_ = chosen->getAddress().toString().c_str();
+    address_.toUpperCase();
+    connectedName_ = chosen->haveName() ? String(chosen->getName().c_str()) : String("(sin nombre)");
     scan->clearResults();
-    if (!client_) client_ = BLEDevice::createClient();
-    if (!client_->connect(&device)) return false;
+    if (!ok) return false;
     if (!findCharacteristics()) { client_->disconnect(); return false; }
     clear();
-    rx_->registerForNotify([this](BLERemoteCharacteristic*, uint8_t* data, size_t length, bool) {
-      push(data, length);
-    });
-    address_ = device.getAddress().toString();
-    address_.toUpperCase();
-    connectedName_ = device.haveName() ? device.getName() : String("(sin nombre)");
+    auto onData = [this](NimBLERemoteCharacteristic*, uint8_t* data, size_t length, bool) { push(data, length); };
+    // Notificacion si la ofrece; si no, indicacion (algunos clones solo indican).
+    if (!rx_->subscribe(rx_->canNotify(), onData)) { client_->disconnect(); return false; }
     return true;
   }
 
@@ -83,7 +86,7 @@ class BleElm {
     const size_t chunk = mtu > 23 ? mtu - 3 : 20;
     for (size_t off = 0; off < length; off += chunk) {
       const size_t n = length - off < chunk ? length - off : chunk;
-      if (!tx_->writeValue(const_cast<uint8_t*>(data + off), n, withResponse_)) return off;
+      if (!tx_->writeValue(data + off, n, withResponse_)) return off;
     }
     return length;
   }
@@ -103,31 +106,31 @@ class BleElm {
     {"000018f0-0000-1000-8000-00805f9b34fb", "00002af1-0000-1000-8000-00805f9b34fb", "00002af0-0000-1000-8000-00805f9b34fb"},
   };
 
-  static bool advertisesElm(BLEAdvertisedDevice& d) {
-    for (const auto& p : PROFILES) if (d.isAdvertisingService(BLEUUID(p[0]))) return true;
+  static bool advertisesElm(const NimBLEAdvertisedDevice* d) {
+    for (const auto& p : PROFILES) if (d->isAdvertisingService(NimBLEUUID(p[0]))) return true;
     return false;
   }
+
+  static bool canReceive(const NimBLERemoteCharacteristic* c) { return c->canNotify() || c->canIndicate(); }
+  static bool canSend(const NimBLERemoteCharacteristic* c) { return c->canWrite() || c->canWriteNoResponse(); }
 
   bool findCharacteristics() {
     tx_ = rx_ = nullptr;
     for (const auto& p : PROFILES) {
-      BLERemoteService* s = client_->getService(BLEUUID(p[0]));
+      NimBLERemoteService* s = client_->getService(NimBLEUUID(p[0]));
       if (!s) continue;
-      BLERemoteCharacteristic* w = s->getCharacteristic(BLEUUID(p[1]));
-      BLERemoteCharacteristic* n = s->getCharacteristic(BLEUUID(p[2]));
-      if (w && n && n->canNotify() && (w->canWrite() || w->canWriteNoResponse())) { tx_ = w; rx_ = n; break; }
+      NimBLERemoteCharacteristic* w = s->getCharacteristic(NimBLEUUID(p[1]));
+      NimBLERemoteCharacteristic* n = s->getCharacteristic(NimBLEUUID(p[2]));
+      if (w && n && canReceive(n) && canSend(w)) { tx_ = w; rx_ = n; break; }
     }
     if (!tx_) {
-      // Adaptador desconocido: el primer servicio con una caracteristica de
-      // notificacion y otra de escritura.
-      auto* services = client_->getServices();
-      if (services) for (auto& entry : *services) {
-        auto* chars = entry.second->getCharacteristics();
-        if (!chars) continue;
-        BLERemoteCharacteristic *w = nullptr, *n = nullptr;
-        for (auto& c : *chars) {
-          if (!n && c.second->canNotify()) n = c.second;
-          if (!w && (c.second->canWrite() || c.second->canWriteNoResponse())) w = c.second;
+      // Adaptador desconocido: el primer servicio con una caracteristica que
+      // notifique o indique y otra de escritura.
+      for (NimBLERemoteService* s : client_->getServices(true)) {
+        NimBLERemoteCharacteristic *w = nullptr, *n = nullptr;
+        for (NimBLERemoteCharacteristic* c : s->getCharacteristics(true)) {
+          if (!n && canReceive(c)) n = c;
+          if (!w && canSend(c)) w = c;
         }
         if (w && n) { tx_ = w; rx_ = n; break; }
       }
@@ -160,9 +163,9 @@ class BleElm {
 
   bool started_ = false;
   bool withResponse_ = false;
-  BLEClient* client_ = nullptr;
-  BLERemoteCharacteristic* tx_ = nullptr;
-  BLERemoteCharacteristic* rx_ = nullptr;
+  NimBLEClient* client_ = nullptr;
+  NimBLERemoteCharacteristic* tx_ = nullptr;
+  NimBLERemoteCharacteristic* rx_ = nullptr;
   portMUX_TYPE mux_ = portMUX_INITIALIZER_UNLOCKED;
   uint8_t buffer_[SIZE];
   volatile size_t head_ = 0, tail_ = 0;

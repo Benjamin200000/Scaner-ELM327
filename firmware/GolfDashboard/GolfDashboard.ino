@@ -4,7 +4,7 @@
  */
 #include <Arduino.h>
 #include <BluetoothSerial.h>
-#include <BLEDevice.h>
+#include <NimBLEDevice.h>
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
