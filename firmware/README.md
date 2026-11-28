@@ -75,6 +75,13 @@ Cada auto informa un subconjunto; `/diag` muestra el protocolo y los mapas de PI
 
 Datos que algunos programas muestran del motor VAG (por ejemplo bloques de medicion: temperatura de aceite, tension de bateria vista por la ECU) no son OBD-II estandar y este firmware no los lee.
 
+### Bloques de medicion VAG (experimental)
+
+- En la pagina, seccion **Bloques de medicion VAG**: numero de bloque y **Leer bloque**. Muestra hasta 4 valores con su formula y, en "Ver comunicacion con la ECU", cada comando y respuesta.
+- Secuencia por el ELM327 (solo K-Line KWP2000, protocolos 4 y 5): `ATPC`, `ATSH8101F1` (pedidos a la direccion 01, motor), `ATIIA01`, `ATSP4`/`ATSP5`, `10 89` (sesion de diagnostico VAG) y `21 XX` (leer el bloque). Despues vuelve a iniciar OBD-II desde cero. Solo servicios de lectura.
+- Formulas de los valores: gmenounos/kw1281test (MIT), en `GolfDashboard/VagBlocks.h`, con pruebas en `tests/vag_blocks_test.cpp`.
+- No probado con el auto: si la ECU no acepta la secuencia, el registro muestra en que paso fallo para ajustarla (por ejemplo con el registro de comunicacion de Car Scanner).
+
 ### Otros vehiculos (no solo VAG)
 
 El firmware no depende de la marca: usa deteccion automatica de protocolo (`ATSP0`: CAN 11/29 bit, ISO 9141, KWP2000 y J1850) y solo datos OBD-II estandar (modo 01).

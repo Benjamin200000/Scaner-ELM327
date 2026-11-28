@@ -22,6 +22,7 @@
 #include "DashboardState.h"
 #include "PollPlanner.h"
 #include "Screens.h"
+#include "VagBlocks.h"
 #include "WebUi.h"
 #include "BleLink.h"
 
@@ -56,6 +57,9 @@ std::atomic<bool> wifiOffRequested{false};
 std::atomic<bool> restartRequested{false};
 // Actualizacion del firmware desde la pagina (segunda particion de programa).
 bool updateAccepted = false;
+// Bloque VAG pedido desde la pagina (-1 = ninguno) y ultimo resultado (JSON).
+std::atomic<int> vagRequested{-1};
+char vagResult[1600] = "{\"estado\":\"sin lecturas\"}";
 String updateMessage;
 bool wifiOn = false;
 String webToken;
@@ -380,6 +384,33 @@ void configureNetwork() {
         else { updateMessage = String("Archivo incompleto o danado: ") + Update.errorString(); updateAccepted = false; }
       }
     });
+  // Bloques de medicion VAG (experimental): pedir uno y consultar el resultado.
+  web.on("/api/vag",HTTP_POST,[](AsyncWebServerRequest* request) {
+    if (!allowWebWrite(request)) return;
+    const String text = postArg(request,"block");
+    const long block = text.toInt();
+    if (!text.length() || block < 0 || block > 255 || (block == 0 && text != "0")) {
+      request->send(400,"text/plain; charset=utf-8","Numero de bloque invalido (0 a 255)."); return;
+    }
+    if (snapshot().link != Link::Ready) {
+      request->send(409,"text/plain; charset=utf-8","Primero conecta el ELM327 al auto."); return;
+    }
+    char pending[48];
+    snprintf(pending, sizeof(pending), "{\"bloque\":%ld,\"estado\":\"leyendo\"}", block);
+    portENTER_CRITICAL(&guard);
+    strlcpy(vagResult, pending, sizeof(vagResult));
+    portEXIT_CRITICAL(&guard);
+    vagRequested.store(int(block));
+    request->send(200,"text/plain; charset=utf-8","Leyendo bloque... puede tardar unos 10 s.");
+  });
+  web.on("/api/vag",HTTP_GET,[](AsyncWebServerRequest* request) {
+    char copy[sizeof(vagResult)];
+    portENTER_CRITICAL(&guard);
+    memcpy(copy, vagResult, sizeof(copy));
+    portEXIT_CRITICAL(&guard);
+    AsyncWebServerResponse* response = request->beginResponse(200,"application/json",copy);
+    response->addHeader("Cache-Control","no-store"); request->send(response);
+  });
   // Configuracion de las 3 pantallas de la OLED.
   web.on("/api/screens",HTTP_POST,[](AsyncWebServerRequest* request) {
     if (!allowWebWrite(request)) return;
@@ -595,6 +626,63 @@ void waitOrReconfigure(uint32_t ms) {
   while (uint32_t(millis() - start) < ms && !reconnectRequested.load()) vTaskDelay(pdMS_TO_TICKS(100));
 }
 
+// ---- Bloques de medicion VAG (experimental, solo lectura) ----
+// La computadora del motor VAG atiende en la direccion 01; la sesion OBD-II
+// usa la 33. Se cierra la sesion OBD, se dirigen los pedidos a la 01, se abre
+// la sesion de diagnostico VAG (10 89) y se lee el bloque (21 XX). Despues se
+// inicia OBD-II desde cero. Solo para K-Line con KWP2000 (protocolos 4 y 5).
+void runVagRead(uint8_t block) {
+  String log;
+  log.reserve(900);
+  auto step = [&](const char* cmd, uint32_t timeout) {
+    const Reply r = command(cmd, timeout);
+    if (log.length()) log += " ; ";
+    log += cmd; log += " -> ";
+    if (r == Reply::Complete) {
+      String t = response;
+      t.replace("\r", " "); t.replace("\n", " "); t.trim();
+      log += t.length() ? t : String("(vacio)");
+    } else log += r == Reply::Timeout ? "(sin respuesta)" : "(desconectado)";
+    return r;
+  };
+  const uint8_t protocol = snapshot().protocol;
+  String estado = "sin datos";
+  String valores;
+  if (protocol != 4 && protocol != 5) {
+    estado = "no disponible";
+    log = "Bloques VAG solo por K-Line KWP2000 (protocolo 4 o 5); este auto usa el " + String(protocol) + ".";
+  } else {
+    step("ATPC", 2000);
+    step("ATSH8101F1", 2000);
+    step("ATIIA01", 2000);
+    step(protocol == 5 ? "ATSP5" : "ATSP4", 2000);
+    step("1089", 8000);  // incluye el inicio a 5 baudios (~3 s)
+    char cmd[8];
+    snprintf(cmd, sizeof(cmd), "21%02X", block);
+    const Reply r = step(cmd, 4000);
+    VagValue v[4];
+    uint8_t nrc = 0;
+    const int count = r == Reply::Complete ? vagParseBlock(response, block, v, &nrc) : 0;
+    if (count > 0) {
+      estado = "ok";
+      for (int i = 0; i < count; ++i) {
+        if (i) valores += ",";
+        valores += "{\"texto\":" + jsonText(v[i].text) + ",\"formula\":" + String(v[i].code) +
+                   ",\"a\":" + String(v[i].a) + ",\"b\":" + String(v[i].b) + "}";
+      }
+    } else if (count < 0) {
+      char t[40];
+      snprintf(t, sizeof(t), "rechazado por la ECU (7F 21 %02X)", nrc);
+      estado = t;
+    }
+  }
+  const String out = "{\"bloque\":" + String(block) + ",\"estado\":" + jsonText(estado.c_str()) +
+                     ",\"valores\":[" + valores + "],\"registro\":" + jsonText(log.c_str()) + "}";
+  Serial.printf("Bloque VAG %u: %s\n", block, log.c_str());
+  portENTER_CRITICAL(&guard);
+  strlcpy(vagResult, out.c_str(), sizeof(vagResult));
+  portEXIT_CRITICAL(&guard);
+}
 void obdTask(void*) {
   unsigned btFailures = 0;
   for (;;) {
@@ -648,6 +736,14 @@ void obdTask(void*) {
     while (linkConnected() && !reconnectRequested.load()) {
       const uint32_t now = millis();
       Dashboard d = snapshot();
+      const int vagBlock = vagRequested.exchange(-1);
+      if (vagBlock >= 0) {
+        runVagRead(uint8_t(vagBlock));
+        linkState(Link::Initializing);
+        if (!initializeElm()) break;  // vuelve a OBD-II desde cero
+        linkState(Link::Ready);
+        continue;
+      }
       ScreenConfig sc[SCREEN_COUNT];
       screensSnapshot(sc);
       uint8_t onScreen[5];

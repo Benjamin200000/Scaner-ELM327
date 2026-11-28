@@ -38,6 +38,8 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined firmware/tests/obd_codec_test.cpp -o obd-test
           ./obd-test
+          g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined firmware/tests/vag_blocks_test.cpp -o vag-test
+          ./vag-test
 
       - uses: actions/setup-node@v4
         with:

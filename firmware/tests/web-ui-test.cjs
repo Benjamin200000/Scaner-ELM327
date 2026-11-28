@@ -34,6 +34,9 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
         if (failLive) return route.abort();
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(data) });
       }
+      if (url.pathname === '/api/vag') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ bloque: 2, estado: 'ok',
+        valores: [{ texto: '1880 rpm', formula: 1, a: 200, b: 47 }, { texto: '25.0 %', formula: 2, a: 1, b: 125 }, { texto: '3.20 ms', formula: 15, a: 32, b: 10 }, { texto: '4.29 g/s', formula: 25, a: 1, b: 3 }],
+        registro: 'ATPC -> OK ; 1089 -> 50 89 ; 2102 -> 61 02 ...' }) });
       if (url.pathname === '/api/token') return route.fulfill({ status: 200, contentType: 'text/plain', body: 'test-token' });
       if (url.pathname === '/api/config') return route.fulfill({
         status: 200, contentType: 'application/json', body: JSON.stringify({ name: 'ELM 327', mac: '', screens: '3,0,1,2,16;3,11,12,14,13;4,1,255,255,255' })
@@ -117,6 +120,12 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.getByRole('button', { name: 'Guardar pantallas' }).click();
     for (let i = 0; i < 50 && !posts.some(p => p.path === '/api/screens'); i++) await page.waitForTimeout(100);
     assert.equal(posts.find(p => p.path === '/api/screens').data.get('screens'), '3,0,1,2,16;3,11,12,14,13;1,16,255,255,255');
+    // Bloques VAG: pide el bloque y muestra sus 4 valores con la formula.
+    posts.length = 0;
+    await page.getByRole('button', { name: 'Leer bloque' }).click();
+    await page.waitForFunction(() => document.querySelector('#vagOut').textContent.includes('4.29 g/s'), null, { timeout: 8000 });
+    assert.equal(posts.find(p => p.path === '/api/vag').data.get('block'), '2');
+    assert((await page.locator('#vagLog').textContent()).includes('1089 -> 50 89'));
     // Firmware anterior con 11 datos: la pagina no debe romperse.
     { const all = data.fields; data.fields = all.slice(0, 11); await page.waitForTimeout(1200);
       assert.equal(await page.locator('#cards .value').nth(16).textContent(), '—'); data.fields = all; }
